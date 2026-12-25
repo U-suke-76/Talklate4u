@@ -1,10 +1,11 @@
-import { app } from 'electron';
+import { app, safeStorage } from 'electron';
 import Store from 'electron-store';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { AppConfig, AppConfigSchema, DEFAULT_CONFIG, GlossaryEntry } from '../types/config';
 import { PathUtils } from '../utils/PathUtils';
+import { decryptConfigSecrets, encryptConfigSecrets } from '../utils/SecretStorage';
 
 export type { AppConfig, GlossaryEntry };
 
@@ -91,7 +92,7 @@ export class ConfigManager {
   }
 
   public getConfig(): AppConfig {
-    return this.store.store;
+    return decryptConfigSecrets(this.store.store, safeStorage);
   }
 
   public load() {
@@ -107,7 +108,7 @@ export class ConfigManager {
         throw new Error('Invalid configuration');
       }
 
-      this.store.store = newConfig;
+      this.store.store = encryptConfigSecrets(newConfig, safeStorage);
       console.log('[ConfigManager] Config saved');
     } catch (err) {
       console.error('[ConfigManager] Failed to save config', err);

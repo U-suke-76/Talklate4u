@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- feat: Encrypted stored `llm.apiKey` and `whisper.apiKey` in `ConfigManager` using Electron `safeStorage` (`enc:v1:` base64 format with plain-text backward compatibility) (`src/utils/SecretStorage.ts`, `src/managers/ConfigManager.ts`, `tests/unit/SecretStorage.test.ts`).
+- chore: Added `colab.txt` to `.gitignore` and removed the untracked local OAuth token file.
+
 ### Changed
 
+- chore: Added `.gitattributes` to enforce LF line endings across text files (CRLF for `.bat`/`.cmd`, binary flags for media/model assets) matching Prettier configuration.
 - test: Added unit tests covering `FileDownloader`, `GlossaryResolver`, `TranslationService` core flows (2-stage broadcast, streaming throttle, retries, short-input discard), `OverlayServer`, `audioUtils`, and `PlamoLocalService` execution serialization (`tests/unit/FileDownloader.test.ts`, `tests/unit/GlossaryResolver.test.ts`, `tests/unit/TranslationServiceCore.test.ts`, `tests/unit/OverlayServer.test.ts`, `tests/unit/audioUtils.test.ts`, `tests/unit/WllamaEngine.test.ts`), and updated `tests/audio.spec.ts` selectors to match current UI labels (`Server Offline (Check Settings)`, `SRC:`).
 - refactor: Unified `preload.ts` IPC subscriptions (`onTranslationPartial`, `onDownloadProgress`, `onSystemLog`, `onOpenSettings`, `onPlamoTranslateRequest`) to return unsubscribe functions and cleaned them up in `App.tsx`, `usePlamoLocal.ts`, `useServerStatus.ts`, and `useSpeechTranslation.ts` (`src/preload.ts`, `src/electron.d.ts`).
 - refactor: Extracted `ConversationHistory`, `NoiseFilter`, and `GroqModelCatalog` from `TranslationService.ts` into `src/services/translation/` and removed dead duplicate `isLocalPlamo` branches (`src/services/TranslationService.ts`).

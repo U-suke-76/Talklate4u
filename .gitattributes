@@ -1,0 +1,24 @@
+# Default text files to LF for cross-platform consistency with Prettier
+* text=auto eol=lf
+
+# Windows batch scripts require CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.wav binary
+*.mp3 binary
+*.onnx binary
+*.wasm binary
+*.bin binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.tar binary
+*.gz binary

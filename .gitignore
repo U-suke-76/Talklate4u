@@ -110,6 +110,7 @@ test-results/
 
 # Local configuration with sensitive data
 config.json
+colab.txt
 build_log.txt
 config copy.json
 config copy 2.json
