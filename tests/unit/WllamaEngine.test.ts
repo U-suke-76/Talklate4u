@@ -222,4 +222,42 @@ describe('PlamoLocalService', () => {
     expect(mockExit).toHaveBeenCalledTimes(1);
     expect(service.getStatus().model).toBe('plamo-3-translate-2b');
   });
+
+  it('serializes concurrent execute() calls via executionQueue', async () => {
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+
+    mockCreateChatCompletion
+      .mockImplementationOnce(async () => {
+        order.push('start-1');
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        order.push('end-1');
+        return { choices: [{ message: { content: 'First' } }] };
+      })
+      .mockImplementationOnce(async () => {
+        order.push('start-2');
+        order.push('end-2');
+        return { choices: [{ message: { content: 'Second' } }] };
+      });
+
+    const service = PlamoLocalService.getInstance();
+    const p1 = service.execute({
+      modelId: 'plamo-3-translate-0.8b',
+      messages: [{ role: 'user', content: 'one' }],
+    });
+    const p2 = service.execute({
+      modelId: 'plamo-3-translate-0.8b',
+      messages: [{ role: 'user', content: 'two' }],
+    });
+
+    await vi.waitFor(() => expect(order).toEqual(['start-1']));
+    releaseFirst();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe('First');
+    expect(r2).toBe('Second');
+    expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
+  });
 });

@@ -32,8 +32,8 @@ test('Audio input simulation', async ({ window }) => {
     // console.log('Current Body Text:', bodyText); // Reduced noise
 
     // Check if Offline
-    if (await window.getByText('Whisper Offline (Check Settings)').isVisible()) {
-      console.log('Detected: Whisper Offline');
+    if (await window.getByText('Server Offline (Check Settings)').isVisible()) {
+      console.log('Detected: Server Offline');
     }
 
     // Check if Downloading
@@ -73,21 +73,21 @@ test('Audio input simulation', async ({ window }) => {
   // We accept either a visible transcription OR the "Transcribing..." state.
 
   const transcribing = window.getByText('Status: Transcribing...');
-  const jaLabel = window.locator('span.text-primary >> text=JA:');
+  const srcLabel = window.locator('span.text-primary >> text=SRC:');
 
   // Wait for either Transcribing state or a Result
   await Promise.race([
     transcribing.waitFor({ timeout: 20000 }),
-    jaLabel.first().waitFor({ timeout: 20000 }),
+    srcLabel.first().waitFor({ timeout: 20000 }),
   ]).catch(() => {
-    console.log('Warning: Neither Transcribing status nor JA log appeared in time.');
+    console.log('Warning: Neither Transcribing status nor SRC log appeared in time.');
   });
 
-  if ((await jaLabel.count()) > 0) {
+  if ((await srcLabel.count()) > 0) {
     console.log('Success: Transcription log found.');
-    expect(await jaLabel.count()).toBeGreaterThan(0);
+    expect(await srcLabel.count()).toBeGreaterThan(0);
   } else {
-    console.log('No "JA:" log found. Checking if we at least hit "Transcribing..." state.');
+    console.log('No "SRC:" log found. Checking if we at least hit "Transcribing..." state.');
     await expect(window.getByText(/Status: Listening/)).toBeVisible({ timeout: 10000 });
     console.log('App returned to Listening state. Pipeline likely completed (even if filtered).');
   }

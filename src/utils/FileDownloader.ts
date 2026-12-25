@@ -29,6 +29,24 @@ export async function downloadFileWithProgress(options: DownloadProgressOptions)
 
   await new Promise<void>((resolve, reject) => {
     const stream = response.data;
+    let failed = false;
+
+    const cleanupTempFile = () => {
+      try {
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const handleError = (err: Error) => {
+      if (failed) return;
+      failed = true;
+      writer.destroy();
+      cleanupTempFile();
+      reject(err);
+    };
+
     stream.on('data', (chunk: Buffer) => {
       current += chunk.length;
       if (total > 0) {
@@ -41,26 +59,21 @@ export async function downloadFileWithProgress(options: DownloadProgressOptions)
       }
     });
 
+    stream.on('error', handleError);
+    writer.on('error', handleError);
+
     stream.pipe(writer);
 
     writer.on('finish', () => {
+      if (failed) return;
       try {
         if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
         fs.renameSync(tempPath, destPath);
         resolve();
       } catch (e) {
+        cleanupTempFile();
         reject(e);
       }
-    });
-
-    writer.on('error', (err: Error) => {
-      writer.close();
-      try {
-        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-      } catch {
-        /* ignore */
-      }
-      reject(err);
     });
   });
 }
