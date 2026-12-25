@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- refactor: Unified `preload.ts` IPC subscriptions (`onTranslationPartial`, `onDownloadProgress`, `onSystemLog`, `onOpenSettings`, `onPlamoTranslateRequest`) to return unsubscribe functions and cleaned them up in `App.tsx`, `usePlamoLocal.ts`, `useServerStatus.ts`, and `useSpeechTranslation.ts` (`src/preload.ts`, `src/electron.d.ts`).
+- refactor: Extracted `ConversationHistory`, `NoiseFilter`, and `GroqModelCatalog` from `TranslationService.ts` into `src/services/translation/` and removed dead duplicate `isLocalPlamo` branches (`src/services/TranslationService.ts`).
+- refactor: Exported pure helper functions from `SenseVoiceManager.ts` (`normalizeSenseVoiceText`, `filterSenseVoiceOutput`) and `WhisperManager.ts` (`resolveOpenAiWhisperEndpoints`, `buildWhisperPromptText`) with unit tests (`tests/unit/SenseVoiceFilter.test.ts`, `tests/unit/WhisperPrompt.test.ts`, `tests/unit/TranslationHelpers.test.ts`).
+- docs: Updated `AGENTS.md` Vitest version reference (Vitest 5.x) and marked completed items in `docs/ideas.md`.
+- feat: Enhanced Groq rate-limit (HTTP 429) handling to parse `retry-after` headers (`extractRetryAfterMs`), apply dynamic cooldowns (with immediate session lock on extended windows >= 15m), track per-model cooldowns in `auto` mode (`ModelCooldownTracker`), and disable redundant OpenAI SDK retries (`maxRetries: 0`) for Groq (`src/utils/RateLimitFallback.ts`, `src/services/TranslationService.ts`, `tests/unit/RateLimitFallback.test.ts`, `tests/unit/TranslationServiceFallback.test.ts`).
+
+### Fixed
+
+- fix: Stabilized `useServerStatus.ts` polling by referencing `statusText` via `useRef`, capped `logs` to 300 entries and serialized `handleSpeechEnd` execution in `useSpeechTranslation.ts` to prevent memory growth and out-of-order history/subtitles.
+- fix: Propagated `retry-after` headers from Groq Whisper 429 errors in `WhisperManager.ts` to `AsrService.ts` fallback cooldowns, and skipped local Whisper HTTP requests while downloading or when the server process is stopped.
+- fix: Added `error` listener and `restart(newPort)` support to `OverlayServer.ts` and wired port-change restarts into `main.ts` `save-config`.
+- fix: Handled concurrent model-switch requests inside `PlamoLocalService.ensureLoaded()` (`src/services/wllama/WllamaEngine.ts`, `tests/unit/WllamaEngine.test.ts`).
+
 ## [0.1.0] - 2026-11-28
 
 ### Changed

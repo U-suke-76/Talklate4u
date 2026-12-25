@@ -30,12 +30,14 @@ export interface ElectronAPI {
     detectedLanguage?: string,
     logId?: number,
   ) => Promise<{ text?: string | null; error?: string }>;
-  onTranslationPartial: (callback: (payload: { logId: number; text: string }) => void) => void;
+  onTranslationPartial: (
+    callback: (payload: { logId: number; text: string }) => void,
+  ) => () => void;
   getGroqModels: (apiKey: string) => Promise<string[]>;
 
-  onDownloadProgress: (callback: (message: string) => void) => void;
-  onSystemLog: (callback: (message: string) => void) => void;
-  onOpenSettings: (callback: () => void) => void;
+  onDownloadProgress: (callback: (message: string) => void) => () => void;
+  onSystemLog: (callback: (message: string) => void) => () => void;
+  onOpenSettings: (callback: () => void) => () => void;
   onPlamoTranslateRequest: (
     callback: (payload: {
       requestId: string;
@@ -47,7 +49,7 @@ export interface ElectronAPI {
       temperature?: number;
       stream?: boolean;
     }) => void,
-  ) => void;
+  ) => () => void;
   sendPlamoTranslateChunk: (payload: { requestId: string; delta: string }) => void;
   sendPlamoTranslateResult: (payload: { requestId: string; text?: string; error?: string }) => void;
   sendDownloadProgress: (progress: string) => void;

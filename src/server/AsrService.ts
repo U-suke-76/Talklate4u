@@ -219,10 +219,14 @@ export class AsrService extends EventEmitter {
       Boolean(res.error) && (res.status === 429 || /\b429\b|rate.?limit/i.test(res.details || ''));
 
     if (canFallback && isRateLimit) {
-      const record = this.groqFallback.recordRateLimit();
+      const record = this.groqFallback.recordRateLimit(Date.now(), res.retryAfterMs);
       if (record.stickySession) {
+        const reason =
+          record.consecutiveCount >= record.maxRetries
+            ? `reached ${record.consecutiveCount} times`
+            : 'extended retry-after window';
         console.warn(
-          `[AsrService] [Fallback] Groq Whisper Rate Limit (429) reached ${record.consecutiveCount} times. Staying on SenseVoice-Small (Local) for this session.`,
+          `[AsrService] [Fallback] Groq Whisper Rate Limit (429) ${reason}. Staying on SenseVoice-Small (Local) for this session.`,
         );
       } else {
         console.warn(

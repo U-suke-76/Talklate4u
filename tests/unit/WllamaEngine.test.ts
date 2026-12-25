@@ -199,4 +199,27 @@ describe('PlamoLocalService', () => {
     expect(chunks).toEqual(['Hel', 'lo!']);
     expect(out).toBe('Hello!');
   });
+
+  it('waits for in-flight model load and then switches when a different model is requested', async () => {
+    let resolveFirst!: () => void;
+    mockLoadModelFromHF
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const service = PlamoLocalService.getInstance();
+    const load08 = service.ensureLoaded('plamo-3-translate-0.8b');
+    const load2b = service.ensureLoaded('plamo-3-translate-2b');
+
+    resolveFirst();
+    await Promise.all([load08, load2b]);
+
+    expect(mockLoadModelFromHF).toHaveBeenCalledTimes(2);
+    expect(mockExit).toHaveBeenCalledTimes(1);
+    expect(service.getStatus().model).toBe('plamo-3-translate-2b');
+  });
 });

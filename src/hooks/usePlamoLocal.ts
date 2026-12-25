@@ -61,7 +61,7 @@ export function usePlamoLocal(
   );
 
   useEffect(() => {
-    window.electronAPI.onPlamoTranslateRequest(async (payload) => {
+    const unsubscribe = window.electronAPI.onPlamoTranslateRequest(async (payload) => {
       try {
         const rawText = await PlamoLocalService.getInstance().execute({
           modelId: payload.model,
@@ -93,6 +93,10 @@ export function usePlamoLocal(
         });
       }
     });
+
+    return () => {
+      unsubscribe?.();
+    };
   }, [logPlamoProgress]);
 
   return { plamoStatus, preloadPlamoIfNeeded };

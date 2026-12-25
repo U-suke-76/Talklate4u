@@ -8,16 +8,17 @@ import { OverlayServer } from '../server/OverlayServer';
 import Handlebars from 'handlebars';
 
 import { PathUtils } from '../utils/PathUtils';
-import { RateLimitFallbackController } from '../utils/RateLimitFallback';
+import {
+  extractRetryAfterMs,
+  ModelCooldownTracker,
+  RateLimitFallbackController,
+} from '../utils/RateLimitFallback';
 import { PromptFactory } from './PromptFactory';
 import { resolveModelAdapter } from './adapters/ModelAdapter';
 import { GlossaryResolver } from './glossary/GlossaryResolver';
-
-interface ConversationTurn {
-  original: string;
-  translated: string;
-  timestamp: number;
-}
+import { ConversationHistory } from './translation/ConversationHistory';
+import { isNoiseOrHallucination } from './translation/NoiseFilter';
+import { fetchGroqModels } from './translation/GroqModelCatalog';
 
 export class TranslationService {
   private openaiClient: OpenAI | null = null;
@@ -25,32 +26,12 @@ export class TranslationService {
   private promptTemplate: HandlebarsTemplateDelegate | null = null;
   private currentModelIndex = 0;
   private subtitleIdCounter = 1;
-  private history: ConversationTurn[] = [];
+  private readonly history = new ConversationHistory(6, 2 * 60 * 1000);
   private readonly glossaryResolver = new GlossaryResolver();
   private readonly groqFallback = new RateLimitFallbackController();
-  private readonly MAX_HISTORY_TURNS = 6;
-  private readonly HISTORY_TTL_MS = 2 * 60 * 1000; // 2 minutes context window
+  private readonly modelCooldowns = new ModelCooldownTracker();
   private readonly STREAM_THROTTLE_MS = 50;
   private readonly FALLBACK_PLAMO_MODEL = 'plamo-3-translate-0.8b';
-
-  // Combined patterns from main.ts
-  private readonly NOISE_PATTERNS = [
-    // System / Hallucination tags
-    /^\[.*\]$/, // [BLANK_AUDIO], [MUSIC], etc.
-    /^\(.*\)$/, // (音楽), (視聴中), etc.
-    /^（.*）$/, // Full-width parenthesis
-
-    // Symbols only
-    /^[\s.?!,;:。、．！？・]+$/, // ... or ? or ! only
-    /^[\p{P}\s]+$/u, // Unicode punctuation only
-
-    // Laughs / Short noise
-    /^[wWｗＷ]+$/,
-    /^[a-zA-Z]$/,
-
-    // Sound effects
-    /^\*.*\*$/,
-  ];
 
   private onLog: (msg: string) => void;
   private onPartialTranslation: ((payload: { logId: number; text: string }) => void) | null = null;
@@ -136,6 +117,7 @@ export class TranslationService {
 
       if (provider === 'groq') {
         clientConfig.baseURL = 'https://api.groq.com/openai/v1';
+        clientConfig.maxRetries = 0;
       } else if (provider === 'openai') {
         if (baseUrl && baseUrl.trim().length > 0) {
           let normalized = baseUrl.trim().replace(/\/+$/, '');
@@ -159,33 +141,10 @@ export class TranslationService {
 
   public resetClient() {
     this.openaiClient = null;
-    this.history = [];
+    this.history.clear();
+    this.currentModelIndex = 0;
     this.groqFallback.reset();
-  }
-
-  private getActiveHistory(): ConversationTurn[] {
-    const now = Date.now();
-    this.history = this.history.filter((turn) => now - turn.timestamp <= this.HISTORY_TTL_MS);
-    return this.history;
-  }
-
-  private pushHistory(original: string, translated: string) {
-    this.getActiveHistory();
-    this.history.push({
-      original,
-      translated,
-      timestamp: Date.now(),
-    });
-    if (this.history.length > this.MAX_HISTORY_TURNS) {
-      this.history.shift();
-    }
-  }
-
-  private isNoiseOrHallucination(text: string): boolean {
-    const trimmed = text.trim();
-    if (!trimmed) return true;
-
-    return this.NOISE_PATTERNS.some((pattern) => pattern.test(trimmed));
+    this.modelCooldowns.reset();
   }
 
   private loadSystemPromptTemplate() {
@@ -268,7 +227,7 @@ export class TranslationService {
       const configuredTarget = config.translation?.targetLang || 'auto';
       const { targetLang } = PromptFactory.getPrompt(configuredTarget, detectedLanguage);
       const systemPrompt = this.getSystemPrompt(detectedLanguage, text);
-      const recentHistory = this.getActiveHistory();
+      const recentHistory = this.history.getActive();
       const matchedGlossary = this.getPlamoGlossary(text, detectedLanguage);
       const adapter = resolveModelAdapter(modelId, 'plamo-local');
       const adapterRequest = adapter.buildRequest({
@@ -335,7 +294,7 @@ export class TranslationService {
       );
 
       if (cleanText) {
-        this.pushHistory(text, cleanText);
+        this.history.push(text, cleanText);
         this.overlayServer.broadcast('translation', {
           id: subtitleId,
           original: text,
@@ -362,7 +321,7 @@ export class TranslationService {
   ): Promise<{ text?: string | null; error?: string }> {
     if (!text.trim()) return { text: '' };
 
-    if (this.isNoiseOrHallucination(text)) {
+    if (isNoiseOrHallucination(text)) {
       console.log(`[TranslationService] Filtered/Hallucination ignored: "${text}"`);
       return { text: null };
     }
@@ -441,24 +400,38 @@ export class TranslationService {
     const maxRetries = isAuto ? availableModels.length : 1;
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
-      try {
-        // Determine model to use
-        let modelToUse = currentModel;
-        if (isAuto) {
-          modelToUse = availableModels[this.currentModelIndex % availableModels.length];
-        } else if (isLocalPlamo) {
-          modelToUse =
-            currentModel === 'plamo-3-translate-2b'
-              ? 'plamo-3-translate-2b'
-              : 'plamo-3-translate-0.8b';
+      // Determine model to use
+      let modelToUse = currentModel;
+      if (isAuto) {
+        const picked = this.modelCooldowns.pickAvailableModel(
+          availableModels,
+          this.currentModelIndex,
+        );
+        if (!picked) {
+          if (canFallbackToPlamo) {
+            return this.translateWithLocalPlamo(
+              text,
+              detectedLanguage,
+              subtitleId,
+              this.FALLBACK_PLAMO_MODEL,
+              true,
+              logId,
+            );
+          }
+          this.overlayServer.broadcast('translation_remove', { id: subtitleId });
+          return { text: null, error: 'Rate Limit Exceeded. Please wait.' };
         }
+        modelToUse = picked.model;
+        this.currentModelIndex = picked.index;
+      }
 
+      try {
         const start = Date.now();
 
         const configuredTarget = config.translation?.targetLang || 'auto';
         const { targetLang } = PromptFactory.getPrompt(configuredTarget, detectedLanguage);
         const systemPrompt = this.getSystemPrompt(detectedLanguage, text);
-        const recentHistory = this.getActiveHistory();
+        const recentHistory = this.history.getActive();
         const matchedGlossary = this.getPlamoGlossary(text, detectedLanguage);
         const adapter = resolveModelAdapter(modelToUse, config.llm.provider);
         const adapterRequest = adapter.buildRequest({
@@ -486,89 +459,64 @@ export class TranslationService {
           const currentTemperature = Number((0.2 + (genAttempt - 1) * 0.1).toFixed(1));
           let result = '';
 
-          if (isLocalPlamo) {
-            if (!this.localTranslator) {
-              this.overlayServer.broadcast('translation_remove', { id: subtitleId });
-              return { text: null, error: 'PLaMo Local Translator not initialized' };
-            }
-            const onChunk = config.translation?.streamingDisplay
-              ? this.createStreamChunkHandler(
-                  subtitleId,
-                  text,
-                  (raw) => adapter.cleanPartialOutput(raw),
-                  logId,
-                )
-              : undefined;
-            result = await this.localTranslator({
-              model: modelToUse,
-              messages: adapterRequest.messages,
-              stop: adapterRequest.stop,
-              chat_template_kwargs: adapterRequest.chat_template_kwargs,
-              fallbackPrompt: adapterRequest.fallbackPrompt,
-              temperature: currentTemperature,
-              onChunk,
+          const client = this.getLLMClient();
+          if (!client) {
+            this.overlayServer.broadcast('translation_remove', { id: subtitleId });
+            return { text: null, error: 'Client Init Failed' };
+          }
+
+          const baseRequestBody: Record<string, unknown> = {
+            messages: adapterRequest.messages,
+            model: modelToUse,
+            temperature: currentTemperature,
+            ...(adapterRequest.extraBody || {}),
+          };
+
+          if (adapterRequest.stop && adapterRequest.stop.length > 0) {
+            baseRequestBody.stop = adapterRequest.stop;
+          }
+          if (adapterRequest.chat_template_kwargs) {
+            baseRequestBody.chat_template_kwargs = adapterRequest.chat_template_kwargs;
+          }
+
+          if (config.translation?.streamingDisplay) {
+            const stream = await client.chat.completions.create({
+              ...(baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming),
+              stream: true,
             });
+
+            const handleChunk = this.createStreamChunkHandler(
+              subtitleId,
+              text,
+              (raw) => adapter.cleanPartialOutput(raw),
+              logId,
+            );
+            for await (const chunk of stream) {
+              const delta = chunk.choices[0]?.delta?.content;
+              if (!delta) continue;
+              result += delta;
+              handleChunk(delta);
+            }
             duration = Date.now() - start;
           } else {
-            const client = this.getLLMClient();
-            if (!client) {
-              this.overlayServer.broadcast('translation_remove', { id: subtitleId });
-              return { text: null, error: 'Client Init Failed' };
-            }
+            const completion = await client.chat.completions.create(
+              baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+            );
+            duration = Date.now() - start;
 
-            const baseRequestBody: Record<string, unknown> = {
-              messages: adapterRequest.messages,
-              model: modelToUse,
-              temperature: currentTemperature,
-              ...(adapterRequest.extraBody || {}),
-            };
+            const choiceMsg = completion.choices[0]?.message as
+              | {
+                  content?: string | null;
+                  reasoning?: string | null;
+                  reasoning_content?: string | null;
+                }
+              | undefined;
+            result = choiceMsg?.content || '';
 
-            if (adapterRequest.stop && adapterRequest.stop.length > 0) {
-              baseRequestBody.stop = adapterRequest.stop;
-            }
-            if (adapterRequest.chat_template_kwargs) {
-              baseRequestBody.chat_template_kwargs = adapterRequest.chat_template_kwargs;
-            }
-
-            if (config.translation?.streamingDisplay) {
-              const stream = await client.chat.completions.create({
-                ...(baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming),
-                stream: true,
-              });
-
-              const handleChunk = this.createStreamChunkHandler(
-                subtitleId,
-                text,
-                (raw) => adapter.cleanPartialOutput(raw),
-                logId,
-              );
-              for await (const chunk of stream) {
-                const delta = chunk.choices[0]?.delta?.content;
-                if (!delta) continue;
-                result += delta;
-                handleChunk(delta);
-              }
-              duration = Date.now() - start;
-            } else {
-              const completion = await client.chat.completions.create(
-                baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-              );
-              duration = Date.now() - start;
-
-              const choiceMsg = completion.choices[0]?.message as
-                | {
-                    content?: string | null;
-                    reasoning?: string | null;
-                    reasoning_content?: string | null;
-                  }
-                | undefined;
-              result = choiceMsg?.content || '';
-
-              console.debug(
-                `[TranslationService] LLM response (JSON):`,
-                JSON.stringify(completion, null, 2),
-              );
-            }
+            console.debug(
+              `[TranslationService] LLM response (JSON):`,
+              JSON.stringify(completion, null, 2),
+            );
           }
 
           console.debug(`[TranslationService] LLM response (raw):`, result);
@@ -597,6 +545,10 @@ export class TranslationService {
           `[TRANS][${config.llm.provider}/${adapter.family}] [${duration}ms] ${text} -> ${cleanText}`,
         );
 
+        if (isAuto) {
+          this.modelCooldowns.clear(modelToUse);
+        }
+
         if (isGroq && this.groqFallback.hasActiveFailures()) {
           this.groqFallback.reset();
           const recoverMsg = '[Fallback] Groq recovered. Resuming Groq translation.';
@@ -606,7 +558,7 @@ export class TranslationService {
 
         // Stage 2 Overlay Broadcast & History Update
         if (cleanText) {
-          this.pushHistory(text, cleanText);
+          this.history.push(text, cleanText);
           this.overlayServer.broadcast('translation', {
             id: subtitleId,
             original: text,
@@ -619,28 +571,40 @@ export class TranslationService {
 
         return { text: cleanText };
       } catch (err: unknown) {
-        console.error(
-          `[LLM Error] (Model: ${isAuto ? availableModels[this.currentModelIndex % availableModels.length] : currentModel})`,
-          err,
-        );
+        console.error(`[LLM Error] (Model: ${modelToUse})`, err);
 
         const errorObj = err as { status?: number; message?: string };
 
         if (errorObj.status === 429) {
-          if (isAuto && attempt < maxRetries - 1) {
-            const nextModel =
-              availableModels[(this.currentModelIndex + 1) % availableModels.length];
-            const msg = `[Auto-Switch] Rate Limit (429). Switching to: ${nextModel}`;
-            console.warn(`[TranslationService] ${msg}`);
-            this.onLog(msg);
+          const retryAfterMs = extractRetryAfterMs(err);
 
-            this.currentModelIndex++; // Move to next model
-            continue; // Retry loop
+          if (isAuto) {
+            const modelCooldownMs = this.modelCooldowns.markRateLimited(modelToUse, retryAfterMs);
+            const next = this.modelCooldowns.pickAvailableModel(
+              availableModels,
+              (this.currentModelIndex + 1) % availableModels.length,
+            );
+            if (next && attempt < maxRetries - 1) {
+              const cooldownSec = Math.round(modelCooldownMs / 1000);
+              const msg = `[Auto-Switch] Rate Limit (429) on ${modelToUse} (cooldown ${cooldownSec}s). Switching to: ${next.model}`;
+              console.warn(`[TranslationService] ${msg}`);
+              this.onLog(msg);
+
+              this.currentModelIndex = next.index;
+              continue; // Retry loop
+            }
           }
           if (canFallbackToPlamo) {
-            const record = this.groqFallback.recordRateLimit();
+            const effectiveRetryAfterMs = isAuto
+              ? this.modelCooldowns.getShortestRemainingMs(availableModels)
+              : retryAfterMs;
+            const record = this.groqFallback.recordRateLimit(Date.now(), effectiveRetryAfterMs);
             if (record.stickySession) {
-              const msg = `[Fallback] Groq Rate Limit (429) reached ${record.maxRetries} times. Staying on PLaMo 3 Translate 0.8B (Local) for this session.`;
+              const reason =
+                record.consecutiveCount >= record.maxRetries
+                  ? `reached ${record.maxRetries} times`
+                  : 'extended retry-after window';
+              const msg = `[Fallback] Groq Rate Limit (429) ${reason}. Staying on PLaMo 3 Translate 0.8B (Local) for this session.`;
               console.warn(`[TranslationService] ${msg}`);
               this.onLog(msg);
             } else {
@@ -669,61 +633,7 @@ export class TranslationService {
     return { text: null, error: 'Max retries exceeded' };
   }
 
-  private getModelSize(id: string): number {
-    // Try precise match for MoE (e.g. 8x7b)
-    const moeMatch = id.match(/(\d+)x(\d+)b/i);
-    if (moeMatch) {
-      return parseInt(moeMatch[1]) * parseInt(moeMatch[2]);
-    }
-
-    // Standard match (e.g. 70b, 8b)
-    const match = id.match(/(\d+)b/i);
-    if (match) {
-      return parseInt(match[1]);
-    }
-
-    return 0; // Unknown size
-  }
-
   public async getGroqModels(apiKey: string): Promise<string[]> {
-    try {
-      const client = new OpenAI({
-        apiKey: apiKey,
-        baseURL: 'https://api.groq.com/openai/v1',
-        dangerouslyAllowBrowser: false, // Main process
-      });
-
-      const response = await client.models.list();
-
-      // Filter: starts with llama-, qwen/, openai/
-      const filtered = response.data
-        .map((m) => m.id)
-        .filter(
-          (id) =>
-            (id.startsWith('llama-') ||
-              id.startsWith('gemma') ||
-              id.startsWith('mixtral') ||
-              id.startsWith('qwen/') ||
-              id.startsWith('meta-llama/llama-') ||
-              id.startsWith('openai/')) &&
-            !id.includes('safeguard') && // Exclude safeguard models
-            !id.includes('prompt-guard'), // Exclude prompt-guard models
-        );
-
-      // Sort by size descending, with localeCompare for deterministic order
-      const sorted = filtered.sort((a, b) => {
-        const sizeA = this.getModelSize(a);
-        const sizeB = this.getModelSize(b);
-        if (sizeB !== sizeA) {
-          return sizeB - sizeA; // Descending
-        }
-        return a.localeCompare(b);
-      });
-
-      return sorted;
-    } catch (error) {
-      console.error('[TranslationService] Failed to fetch Groq models:', error);
-      throw error;
-    }
+    return fetchGroqModels(apiKey);
   }
 }

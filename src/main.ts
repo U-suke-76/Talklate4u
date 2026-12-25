@@ -175,7 +175,11 @@ app.on('ready', () => {
 
   const currentConfig = configManager.getConfig();
   const initialStyles = currentConfig.overlay?.styles || {};
-  overlayServer.start(overlayPath, initialStyles);
+  overlayServer.start(overlayPath, initialStyles, (err) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('system-log', `[Overlay] Server error: ${err.message}`);
+    }
+  });
 
   if (mainWindow) {
     new MenuManager(mainWindow).buildMenu();
@@ -207,6 +211,13 @@ ipcMain.handle('save-config', async (_e, newConfig) => {
 
     if (newConfig.overlay?.styles) {
       overlayServer.updateStyles(newConfig.overlay.styles);
+    }
+
+    if (
+      typeof newConfig.overlay?.port === 'number' &&
+      newConfig.overlay.port !== overlayServer.getPort()
+    ) {
+      await overlayServer.restart(newConfig.overlay.port);
     }
 
     console.log('[App] Config saved & services updated');

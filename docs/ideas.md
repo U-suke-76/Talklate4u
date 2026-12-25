@@ -14,7 +14,7 @@ Talklate4u の今後のアップデートで検討する機能のアイデア一
   - Electronの `globalShortcut` モジュールを使用。
   - 設定画面でキーバインドを変更可能にするのが望ましい（例: `Ctrl + F8`）。
 
-### 2. Whisperの `initial_prompt` を用いたGlossary連動による認識精度向上
+### 2. Whisperの `initial_prompt` を用いたGlossary連動による認識精度向上（実装済み）
 
 - **概要**: ユーザーがGlossary（用語集）に登録した専門用語を、Whisper APIの `initial_prompt` パラメータに動的に渡すことで、固有名詞などの音声認識精度を向上させる。
 - **仕様・実装アプローチ**:
@@ -71,7 +71,7 @@ Talklate4u の今後のアップデートで検討する機能のアイデア一
 
 ## 既知の課題・改善項目
 
-### 1. ローカル Whisper モデルダウンロード中の `ECONNREFUSED` 連発防止
+### 1. ローカル Whisper モデルダウンロード中の `ECONNREFUSED` 連発防止（解消済み）
 
 - **現象**: 設定保存等でローカル Whisper のモデルダウンロード（例: `ggml-large-v3-turbo.bin`）が始まると `whisper-server.exe` が一時停止するが、その間も VAD からの音声認識リクエストが `127.0.0.1:8081` に送信され続け、`Transcribe error: connect ECONNREFUSED 127.0.0.1:8081` がログに大量出力される。
 - **改善案**:

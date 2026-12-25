@@ -9,15 +9,25 @@ export class OverlayServer {
   private io: SocketIOServer | null = null;
   private port: number;
   private currentStyles: Partial<OverlayStyles> = {};
+  private staticPath: string | null = null;
+  private onError?: (err: Error) => void;
 
   constructor(port = 3000) {
     this.app = express();
     this.port = port;
   }
 
-  start(staticPath: string, initialStyles: Partial<OverlayStyles> = {}) {
+  start(
+    staticPath: string,
+    initialStyles: Partial<OverlayStyles> = {},
+    onError?: (err: Error) => void,
+  ): Promise<void> {
+    this.staticPath = staticPath;
     this.currentStyles = initialStyles;
-    // Serve static files (HTML, CSS, JS) from the overlay directory
+    this.onError = onError;
+
+    // Recreate Express app to avoid accumulating duplicate static middleware on restart
+    this.app = express();
     this.app.use(express.static(staticPath));
 
     this.httpServer = new HttpServer(this.app);
@@ -38,9 +48,54 @@ export class OverlayServer {
       });
     });
 
-    this.httpServer.listen(this.port, () => {
-      console.log(`[Overlay] Server running at http://localhost:${this.port}`);
+    const server = this.httpServer;
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const settle = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      server.on('error', (err) => {
+        console.error('[Overlay] Server error:', err);
+        this.onError?.(err);
+        settle();
+      });
+
+      server.listen(this.port, () => {
+        console.log(`[Overlay] Server running at http://localhost:${this.port}`);
+        settle();
+      });
     });
+  }
+
+  async restart(newPort: number): Promise<void> {
+    if (!this.staticPath) {
+      this.port = newPort;
+      return;
+    }
+
+    const oldIo = this.io;
+    const oldHttp = this.httpServer;
+    this.io = null;
+    this.httpServer = null;
+
+    if (oldIo) {
+      await new Promise<void>((resolve) => {
+        oldIo.close(() => resolve());
+      });
+    }
+    if (oldHttp && oldHttp.listening) {
+      oldHttp.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        oldHttp.close(() => resolve());
+      });
+    }
+
+    this.port = newPort;
+    await this.start(this.staticPath, this.currentStyles, this.onError);
   }
 
   updateStyles(styles: Partial<OverlayStyles>) {
@@ -51,9 +106,12 @@ export class OverlayServer {
   stop() {
     if (this.io) {
       this.io.close();
+      this.io = null;
     }
     if (this.httpServer) {
+      this.httpServer.closeAllConnections?.();
       this.httpServer.close();
+      this.httpServer = null;
     }
     console.log('[Overlay] Server stopped');
   }

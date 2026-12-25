@@ -26,6 +26,11 @@ export function useServerStatus(
   >('idle');
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatusResult | null>(null);
   const lastServerStatus = useRef<boolean | null>(null);
+  const statusTextRef = useRef(statusText);
+
+  useEffect(() => {
+    statusTextRef.current = statusText;
+  }, [statusText]);
 
   const checkServer = useCallback(async () => {
     const res = await window.electronAPI.checkWhisperStatus();
@@ -46,8 +51,10 @@ export function useServerStatus(
     } else {
       // Check if we are currently showing a "Downloading" status but the server says it's done.
       // We also check !isListeningRef.current to perform normal updates.
+      const currentStatusText = statusTextRef.current;
       const isStuckDownloading =
-        statusText.startsWith('Downloading') || statusText.includes('Starting download');
+        currentStatusText.startsWith('Downloading') ||
+        currentStatusText.includes('Starting download');
 
       if (!isListeningRef.current || isStuckDownloading) {
         const msg = res.success ? 'Ready' : 'Server Offline (Check Settings)';
@@ -79,7 +86,7 @@ export function useServerStatus(
       }
     }
     lastServerStatus.current = res.success;
-  }, [addSystemLog, isListeningRef, setStatusText, statusText]);
+  }, [addSystemLog, isListeningRef, setStatusText]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -88,11 +95,14 @@ export function useServerStatus(
       checkServer();
     }, 5000);
 
-    window.electronAPI.onDownloadProgress((msg: string) => {
+    const unsubProgress = window.electronAPI.onDownloadProgress((msg: string) => {
       setStatusText(msg);
     });
 
-    return () => clearInterval(intervalId);
+    return () => {
+      clearInterval(intervalId);
+      unsubProgress?.();
+    };
   }, [checkServer, setStatusText]);
 
   return {

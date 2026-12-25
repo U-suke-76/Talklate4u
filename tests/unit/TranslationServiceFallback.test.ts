@@ -194,4 +194,100 @@ describe('TranslationService Groq -> PLaMo 0.8B fallback', () => {
     expect(await service.translate('고정후', 'ko')).toEqual({ text: '固定後' });
     expect(mockCreate).toHaveBeenCalledTimes(3);
   });
+
+  it('honors retry-after header for shorter cooldown and locks immediately on extended retry-after', async () => {
+    vi.spyOn(ConfigManager, 'getInstance').mockReturnValue({
+      getConfig: () => createMockConfig(true),
+      save: vi.fn(),
+    } as unknown as ConfigManager);
+
+    const service = new TranslationService(mockOverlay, onLog);
+    service.setLocalTranslator(mockLocalTranslator);
+
+    // 429 with retry-after: 10s -> recovers after 10s instead of 60s
+    mockCreate.mockRejectedValueOnce({
+      status: 429,
+      message: 'Rate limit exceeded',
+      headers: new Headers({ 'retry-after': '10' }),
+    });
+    mockLocalTranslator.mockResolvedValueOnce('フォールバック1');
+    expect(await service.translate('첫번째', 'ko')).toEqual({ text: 'フォールバック1' });
+
+    vi.advanceTimersByTime(11_000);
+    mockCreate.mockResolvedValueOnce({
+      choices: [{ message: { content: '復帰成功' } }],
+    });
+    expect(await service.translate('두번째', 'ko')).toEqual({ text: '復帰成功' });
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+
+    // 429 with retry-after: 3600s (RPD/TPD exhausted) -> sticky session immediately
+    mockCreate.mockRejectedValueOnce({
+      status: 429,
+      message: 'Rate limit exceeded',
+      headers: new Headers({ 'retry-after': '3600' }),
+    });
+    mockLocalTranslator.mockResolvedValueOnce('長時間ロック');
+    expect(await service.translate('세번째', 'ko')).toEqual({ text: '長時間ロック' });
+    expect(onLog).toHaveBeenCalledWith(
+      expect.stringContaining('Staying on PLaMo 3 Translate 0.8B (Local) for this session'),
+    );
+
+    vi.advanceTimersByTime(7_200_000);
+    mockLocalTranslator.mockResolvedValueOnce('継続ローカル');
+    expect(await service.translate('네번째', 'ko')).toEqual({ text: '継続ローカル' });
+    expect(mockCreate).toHaveBeenCalledTimes(3);
+  });
+
+  it('tracks per-model cooldowns in auto mode and skips rate-limited models', async () => {
+    const autoConfig = createMockConfig(true);
+    autoConfig.llm.model = 'auto';
+    autoConfig.llm.groqModels = ['model-a', 'model-b'];
+
+    vi.spyOn(ConfigManager, 'getInstance').mockReturnValue({
+      getConfig: () => autoConfig,
+      save: vi.fn(),
+    } as unknown as ConfigManager);
+
+    const service = new TranslationService(mockOverlay, onLog);
+    service.setLocalTranslator(mockLocalTranslator);
+
+    // model-a hits 429 (retry-after: 20s) -> switches to model-b and succeeds
+    mockCreate
+      .mockRejectedValueOnce({
+        status: 429,
+        message: 'Rate limit exceeded',
+        headers: new Headers({ 'retry-after': '20' }),
+      })
+      .mockResolvedValueOnce({
+        choices: [{ message: { content: 'モデルB翻訳' } }],
+      });
+
+    expect(await service.translate('안녕하세요', 'ko')).toEqual({ text: 'モデルB翻訳' });
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+    expect(mockCreate.mock.calls[0][0].model).toBe('model-a');
+    expect(mockCreate.mock.calls[1][0].model).toBe('model-b');
+
+    // model-b also hits 429 (retry-after: 40s) while model-a is still in cooldown -> falls back to PLaMo
+    vi.advanceTimersByTime(5_000);
+    mockCreate.mockRejectedValueOnce({
+      status: 429,
+      message: 'Rate limit exceeded',
+      headers: new Headers({ 'retry-after': '40' }),
+    });
+    mockLocalTranslator.mockResolvedValueOnce('ローカル退避');
+
+    expect(await service.translate('감사합니다', 'ko')).toEqual({ text: 'ローカル退避' });
+    expect(mockCreate).toHaveBeenCalledTimes(3);
+    expect(mockLocalTranslator).toHaveBeenCalledTimes(1);
+
+    // After 16s more (total 21s >= model-a's 20s cooldown) -> recovers using model-a
+    vi.advanceTimersByTime(16_000);
+    mockCreate.mockResolvedValueOnce({
+      choices: [{ message: { content: 'モデルA復帰' } }],
+    });
+
+    expect(await service.translate('반갑습니다', 'ko')).toEqual({ text: 'モデルA復帰' });
+    expect(mockCreate).toHaveBeenCalledTimes(4);
+    expect(mockCreate.mock.calls[3][0].model).toBe('model-a');
+  });
 });

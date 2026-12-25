@@ -243,6 +243,7 @@ export class PlamoLocalService {
   private static instance: PlamoLocalService;
   private engine: WllamaEngine | null = null;
   private currentModelId = '';
+  private loadingModelId = '';
   private initPromise: Promise<void> | null = null;
   private executionQueue: Promise<unknown> = Promise.resolve();
   private progressText = '';
@@ -270,14 +271,18 @@ export class PlamoLocalService {
     const normalizedModel =
       modelId === 'plamo-3-translate-2b' ? 'plamo-3-translate-2b' : 'plamo-3-translate-0.8b';
 
+    while (this.initPromise) {
+      if (this.loadingModelId === normalizedModel) {
+        return this.initPromise;
+      }
+      await this.initPromise.catch(() => undefined);
+    }
+
     if (this.engine?.isReady() && this.currentModelId === normalizedModel) {
       return;
     }
 
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-
+    this.loadingModelId = normalizedModel;
     this.initPromise = (async () => {
       try {
         if (this.engine) {
@@ -318,6 +323,7 @@ export class PlamoLocalService {
         this.progressText = '';
       } finally {
         this.initPromise = null;
+        this.loadingModelId = '';
       }
     })();
 

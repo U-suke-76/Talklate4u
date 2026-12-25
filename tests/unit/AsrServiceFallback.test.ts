@@ -171,4 +171,52 @@ describe('AsrService Groq Whisper -> SenseVoice fallback', () => {
     expect(senseVoice.start).not.toHaveBeenCalled();
     expect(senseVoice.transcribe).not.toHaveBeenCalled();
   });
+
+  it('honors retryAfterMs for shorter cooldown and locks immediately on extended retry-after', async () => {
+    mockGroqWhisperConfig(true);
+    const whisper = new FakeWhisperManager();
+    const senseVoice = new FakeSenseVoiceManager();
+
+    whisper.transcribe
+      .mockResolvedValueOnce({
+        error: 'Transcribe Failed',
+        details: 'Rate limit exceeded (429)',
+        status: 429,
+        retryAfterMs: 10_000,
+      })
+      .mockResolvedValueOnce({ text: 'Groq recovered fast', language: 'ja' })
+      .mockResolvedValueOnce({
+        error: 'Transcribe Failed',
+        details: 'Rate limit exceeded (429)',
+        status: 429,
+        retryAfterMs: 3_600_000,
+      });
+
+    senseVoice.transcribe.mockResolvedValue({ text: 'SenseVoice fallback', language: 'ja' });
+
+    const service = new AsrService(
+      whisper as unknown as WhisperManager,
+      senseVoice as unknown as SenseVoiceManager,
+    );
+    const buf = new ArrayBuffer(8);
+
+    // 429 with retryAfterMs = 10s
+    await service.transcribe(buf);
+    expect(whisper.transcribe).toHaveBeenCalledTimes(1);
+
+    // Recover after 11s instead of default 60s
+    vi.advanceTimersByTime(11_000);
+    const recovered = await service.transcribe(buf);
+    expect(recovered.text).toBe('Groq recovered fast');
+    expect(whisper.transcribe).toHaveBeenCalledTimes(2);
+
+    // 429 with extended retryAfterMs (1h) locks session immediately
+    await service.transcribe(buf);
+    expect(whisper.transcribe).toHaveBeenCalledTimes(3);
+
+    vi.advanceTimersByTime(7_200_000);
+    const locked = await service.transcribe(buf);
+    expect(locked.text).toBe('SenseVoice fallback');
+    expect(whisper.transcribe).toHaveBeenCalledTimes(3);
+  });
 });

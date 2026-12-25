@@ -56,12 +56,12 @@ const App: React.FC = () => {
 
   useEffect(() => {
     // Listen for backend system logs
-    window.electronAPI.onSystemLog((msg: string) => {
+    const unsubSystemLog = window.electronAPI.onSystemLog((msg: string) => {
       addSystemLog(msg);
     });
 
     // Listen for menu settings click
-    window.electronAPI.onOpenSettings(() => {
+    const unsubOpenSettings = window.electronAPI.onOpenSettings(() => {
       setShowSettings(true);
     });
 
@@ -80,6 +80,11 @@ const App: React.FC = () => {
       .catch(() => {
         /* ignore */
       });
+
+    return () => {
+      unsubSystemLog?.();
+      unsubOpenSettings?.();
+    };
   }, [addSystemLog, preloadPlamoIfNeeded]);
   useEffect(() => {
     if (volumeRef.current) {

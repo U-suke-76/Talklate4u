@@ -29,7 +29,7 @@
 
 ## 5. Testing & Verification
 
-- **Unit Tests**: Run `npm run test:unit` (Vitest 3.x — kept on v3 for Vite 5 compatibility) whenever modifying core logic, adapters, or glossary matching, and add/update tests under `tests/unit/`.
+- **Unit Tests**: Run `npm run test:unit` (Vitest 5.x) whenever modifying core logic, adapters, or glossary matching, and add/update tests under `tests/unit/`.
 - **Lint**: If changes affect **three or more files**, run `npm run lint` to ensure cross-file consistency.
 - **Format**: Run (or remind the user to run) `npm run format` after file modifications.
 - **Documentation (Mandatory)**: Whenever you make any changes to the codebase or configuration, you **MUST** update `CHANGELOG.md` (under `## [Unreleased]`) in the same turn, following Keep a Changelog conventions.

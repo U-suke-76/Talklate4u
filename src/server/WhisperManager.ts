@@ -9,9 +9,89 @@ import FormData from 'form-data';
 import * as http from 'http';
 import { resolveLanguage } from '../utils/detectLanguage';
 import { downloadFileWithProgress } from '../utils/FileDownloader';
+import { extractRetryAfterMs } from '../utils/RateLimitFallback';
+import type { GlossaryEntry } from '../types/config';
 
 const IS_DEV = process.env.NODE_ENV === 'development';
 const PROJECT_ROOT = process.cwd();
+
+export function resolveOpenAiWhisperEndpoints(baseUrl?: string): {
+  modelsUrl: string;
+  transcriptionsUrl: string;
+} {
+  const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return {
+      modelsUrl: 'https://api.openai.com/v1/models',
+      transcriptionsUrl: 'https://api.openai.com/v1/audio/transcriptions',
+    };
+  }
+
+  if (trimmed.endsWith('/audio/transcriptions')) {
+    const v1Root = trimmed.slice(0, -'/audio/transcriptions'.length);
+    return {
+      modelsUrl: `${v1Root}/models`,
+      transcriptionsUrl: trimmed,
+    };
+  }
+
+  const v1Base = trimmed.endsWith('/v1') || trimmed.includes('/v1/') ? trimmed : `${trimmed}/v1`;
+  return {
+    modelsUrl: `${v1Base}/models`,
+    transcriptionsUrl: `${v1Base}/audio/transcriptions`,
+  };
+}
+
+/**
+ * Builds the prompt for Whisper ASR by combining user systemPrompt and Glossary terms
+ * matching the configured input language. Skips Glossary injection when language is 'auto'
+ * to avoid biasing Whisper's initial language detection.
+ */
+export function buildWhisperPromptText(params: {
+  systemPrompt?: string;
+  language?: string;
+  glossary?: GlossaryEntry[];
+}): string {
+  const parts: string[] = [];
+
+  const customPrompt = params.systemPrompt?.trim();
+  if (customPrompt) {
+    parts.push(customPrompt);
+  }
+
+  const lang = params.language || 'auto';
+  // Skip glossary injection in 'auto' mode to prevent language detection lock-in bug
+  if (lang !== 'auto' && params.glossary && params.glossary.length > 0) {
+    const terms: string[] = [];
+    for (const entry of params.glossary) {
+      if (entry.sourceLang === lang && entry.sourceText.trim()) {
+        terms.push(entry.sourceText.trim());
+      } else if (entry.bidirectional && entry.targetLang === lang && entry.targetText.trim()) {
+        terms.push(entry.targetText.trim());
+      }
+    }
+
+    const uniqueTerms = Array.from(new Set(terms));
+    if (uniqueTerms.length > 0) {
+      const isCJK = lang === 'ja' || lang === 'zh' || lang === 'ko';
+      const separator = lang === 'ja' || lang === 'zh' ? '、' : ', ';
+      const maxChars = isCJK ? 100 : 400; // Safe clip under Whisper's 224-token limit
+
+      let glossaryStr = '';
+      for (const term of uniqueTerms) {
+        const candidate = glossaryStr ? `${glossaryStr}${separator}${term}` : term;
+        if (candidate.length > maxChars) break;
+        glossaryStr = candidate;
+      }
+
+      if (glossaryStr) {
+        parts.push(glossaryStr);
+      }
+    }
+  }
+
+  return parts.join(' ');
+}
 
 export class WhisperManager extends EventEmitter {
   private process: ChildProcess | null = null;
@@ -96,27 +176,7 @@ export class WhisperManager extends EventEmitter {
     modelsUrl: string;
     transcriptionsUrl: string;
   } {
-    const trimmed = (baseUrl || '').trim().replace(/\/+$/, '');
-    if (!trimmed) {
-      return {
-        modelsUrl: 'https://api.openai.com/v1/models',
-        transcriptionsUrl: 'https://api.openai.com/v1/audio/transcriptions',
-      };
-    }
-
-    if (trimmed.endsWith('/audio/transcriptions')) {
-      const v1Root = trimmed.slice(0, -'/audio/transcriptions'.length);
-      return {
-        modelsUrl: `${v1Root}/models`,
-        transcriptionsUrl: trimmed,
-      };
-    }
-
-    const v1Base = trimmed.endsWith('/v1') || trimmed.includes('/v1/') ? trimmed : `${trimmed}/v1`;
-    return {
-      modelsUrl: `${v1Base}/models`,
-      transcriptionsUrl: `${v1Base}/audio/transcriptions`,
-    };
+    return resolveOpenAiWhisperEndpoints(baseUrl);
   }
 
   private async verifyRemoteConnection(
@@ -343,52 +403,13 @@ export class WhisperManager extends EventEmitter {
     }
   }
 
-  /**
-   * Builds the prompt for Whisper ASR by combining user systemPrompt and Glossary terms
-   * matching the configured input language. Skips Glossary injection when language is 'auto'
-   * to avoid biasing Whisper's initial language detection.
-   */
   private buildWhisperPrompt(): string {
     const config = ConfigManager.getInstance().getConfig();
-    const parts: string[] = [];
-
-    const customPrompt = config.whisper.systemPrompt?.trim();
-    if (customPrompt) {
-      parts.push(customPrompt);
-    }
-
-    const lang = config.whisper.language || 'auto';
-    // Skip glossary injection in 'auto' mode to prevent language detection lock-in bug
-    if (lang !== 'auto' && config.glossary && config.glossary.length > 0) {
-      const terms: string[] = [];
-      for (const entry of config.glossary) {
-        if (entry.sourceLang === lang && entry.sourceText.trim()) {
-          terms.push(entry.sourceText.trim());
-        } else if (entry.bidirectional && entry.targetLang === lang && entry.targetText.trim()) {
-          terms.push(entry.targetText.trim());
-        }
-      }
-
-      const uniqueTerms = Array.from(new Set(terms));
-      if (uniqueTerms.length > 0) {
-        const isCJK = lang === 'ja' || lang === 'zh' || lang === 'ko';
-        const separator = lang === 'ja' || lang === 'zh' ? '、' : ', ';
-        const maxChars = isCJK ? 100 : 400; // Safe clip under Whisper's 224-token limit
-
-        let glossaryStr = '';
-        for (const term of uniqueTerms) {
-          const candidate = glossaryStr ? `${glossaryStr}${separator}${term}` : term;
-          if (candidate.length > maxChars) break;
-          glossaryStr = candidate;
-        }
-
-        if (glossaryStr) {
-          parts.push(glossaryStr);
-        }
-      }
-    }
-
-    return parts.join(' ');
+    return buildWhisperPromptText({
+      systemPrompt: config.whisper.systemPrompt,
+      language: config.whisper.language,
+      glossary: config.glossary,
+    });
   }
 
   public async transcribe(buffer: ArrayBuffer): Promise<{
@@ -397,9 +418,15 @@ export class WhisperManager extends EventEmitter {
     error?: string;
     details?: string;
     status?: number;
+    retryAfterMs?: number;
   }> {
     const config = ConfigManager.getInstance().getConfig();
     const provider = config.whisper.provider || 'local';
+
+    if (provider === 'local' && (this.isDownloading || !this.process)) {
+      console.debug('[WhisperManager] Local server unavailable or downloading; skipping chunk.');
+      return { text: '', language: 'und' };
+    }
 
     try {
       const formData = new FormData();
@@ -534,9 +561,13 @@ export class WhisperManager extends EventEmitter {
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      const isAxios = axios.isAxiosError(err);
+      const status = isAxios ? err.response?.status : undefined;
+      const retryAfterMs = isAxios
+        ? extractRetryAfterMs({ headers: err.response?.headers })
+        : undefined;
       console.error('[WhisperManager] Transcribe error:', message);
-      return { error: 'Transcribe Failed', details: message, status };
+      return { error: 'Transcribe Failed', details: message, status, retryAfterMs };
     }
   }
 }
