@@ -1,7 +1,7 @@
 import js from '@eslint/js';
 import tsParser from '@typescript-eslint/parser';
 import tsPlugin from '@typescript-eslint/eslint-plugin';
-import reactPlugin from 'eslint-plugin-react';
+import eslintReact from '@eslint-react/eslint-plugin';
 import reactHooksPlugin from 'eslint-plugin-react-hooks';
 import eslintConfigPrettier from 'eslint-config-prettier';
 
@@ -10,10 +10,9 @@ export default [
     ignores: ['old/**', 'inspect_vad.cjs', 'tests/**', 'dist/**', '.vite/**', 'out/**'],
   },
   js.configs.recommended,
-  reactPlugin.configs.flat.recommended,
-  reactPlugin.configs.flat['jsx-runtime'],
   {
     files: ['src/**/*.{ts,tsx,js,jsx}'],
+    ...eslintReact.configs['recommended-typescript'],
     languageOptions: {
       parser: tsParser,
       ecmaVersion: 'latest',
@@ -25,22 +24,17 @@ export default [
       },
     },
     plugins: {
+      ...eslintReact.configs['recommended-typescript'].plugins,
       '@typescript-eslint': tsPlugin,
       'react-hooks': reactHooksPlugin,
     },
-    settings: {
-      react: {
-        version: 'detect',
-      },
-    },
     rules: {
+      ...eslintReact.configs['recommended-typescript'].rules,
       ...tsPlugin.configs.recommended.rules,
       ...reactHooksPlugin.configs.recommended.rules,
       'no-undef': 'off',
       '@typescript-eslint/no-require-imports': 'off',
       '@typescript-eslint/no-explicit-any': 'warn',
-      'react/react-in-jsx-scope': 'off',
-      'react/prop-types': 'off',
     },
   },
   eslintConfigPrettier,
