@@ -12,6 +12,8 @@
     "make": "npm run clean && electron-forge make",
     "publish": "npm run clean && electron-forge publish",
     "test": "npm run package && playwright test",
+    "test:smoke": "playwright test tests/smoke.spec.ts",
+    "test:smoke:packaged": "node -e \"const { execSync } = require('child_process'); execSync('npx playwright test tests/smoke.spec.ts', { stdio: 'inherit', env: { ...process.env, E2E_PACKAGED: '1' } });\"",
     "test:unit": "vitest run",
     "eval:translation": "npx tsx scripts/eval-translation.ts",
     "lint": "eslint src --cache",

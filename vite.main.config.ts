@@ -1,19 +1,23 @@
+import { cpSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 
-import { viteStaticCopy } from 'vite-plugin-static-copy';
+function copyOverlayPlugin() {
+  return {
+    name: 'copy-overlay',
+    closeBundle() {
+      const srcDir = resolve(import.meta.dirname, 'src/overlay');
+      const destDir = resolve(import.meta.dirname, '.vite/build/overlay');
+      if (existsSync(srcDir)) {
+        cpSync(srcDir, destDir, { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 // https://vitejs.dev/config
 export default defineConfig({
-  plugins: [
-    viteStaticCopy({
-      targets: [
-        {
-          src: 'src/overlay',
-          dest: '.',
-        },
-      ],
-    }),
-  ],
+  plugins: [copyOverlayPlugin()],
   build: {
     lib: {
       entry: 'src/main.ts',
@@ -39,16 +43,16 @@ export default defineConfig({
         entryFileNames: '[name].js',
         chunkFileNames: '[name]-[hash].js',
         banner: `
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { createRequire as __createRequire } from 'node:module';
+const require = __createRequire(import.meta.url);
+import { fileURLToPath as __fileURLToPath } from 'node:url';
+import { dirname as __dirnameFn } from 'node:path';
+const __filename = __fileURLToPath(import.meta.url);
+const __dirname = __dirnameFn(__filename);
 `,
       },
     },
-    minify: true,
+    minify: false,
     sourcemap: false,
   },
 });

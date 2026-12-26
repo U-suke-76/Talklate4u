@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- test: Added deterministic E2E smoke test suite (`tests/smoke.spec.ts`) and npm scripts (`test:smoke`, `test:smoke:packaged`) covering app launch, OverlayServer (Express + Socket.IO), Settings modal + ZIP glossary import (`fflate`) + `safeStorage` config persistence, and end-to-end translation broadcast using a local mock OpenAI HTTP server.
 - chore: Upgraded ESLint and `@eslint/js` to v10 (`9.39.5` -> `10.17.0` / `10.0.1`), migrated `eslint.config.mjs` from `eslint-plugin-react` to `@eslint-react/eslint-plugin` (`5.30.10`), and removed unused `eslint-plugin-import` (`package.json`, `package-lock.json`, `eslint.config.mjs`).
 - chore: Updated SemVer-compatible dependencies via `npm update` (`electron` 45.5.0 -> 45.8.2, `@electron-forge/*` 8.0.1 -> 8.1.2, `openai` 7.65.0 -> 7.82.1, `vite` 8.4.0 -> 8.4.6, `@vitejs/plugin-react` 6.3.0 -> 6.4.0, `@wllama/wllama` 4.0.0 -> 4.1.0, `sherpa-onnx-node` 2.0.3 -> 2.0.4, `fflate` 0.8.3 -> 0.8.4, `form-data` 4.0.6 -> 4.0.7, `jimp` 2.2.1 -> 2.3.1, `playwright` / `@playwright/test` 1.65.1 -> 1.66.1, `postcss` 8.5.34 -> 8.5.35, `prettier` 3.10.1 -> 3.10.3, `tailwind-merge` 3.7.1 -> 3.7.3, `@types/react` 19.3.3 -> 19.3.4, `@typescript-eslint/*` 8.74.0 -> 8.77.0, `eslint-config-prettier` 10.1.9 -> 10.2.0) (`package-lock.json`).
 - chore: Added `.gitattributes` to enforce LF line endings across text files (CRLF for `.bat`/`.cmd`, binary flags for media/model assets) matching Prettier configuration.
@@ -29,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- fix: Resolved Vite 8 (Rolldown) minification collision in `vite.main.config.ts` where `banner` `createRequire` imports duplicated as `e` and crashed Electron startup (`SyntaxError: Identifier 'e' has already been declared`) by disabling `minify` and aliasing banner imports.
+- fix: Replaced `vite-plugin-static-copy` in `vite.main.config.ts` with a Node `fs.cpSync` `closeBundle` plugin because v4 failed to copy `src/overlay` into `.vite/build/overlay` in `build.lib` mode (causing packaged OBS overlay 404 errors).
 - fix: Added `stream.on('error')` handling and safe cleanup in `downloadFileWithProgress()` (`src/utils/FileDownloader.ts`) so aborted downloads reject and remove leftover `.part` files.
 - fix: Stabilized `useServerStatus.ts` polling by referencing `statusText` via `useRef`, capped `logs` to 300 entries and serialized `handleSpeechEnd` execution in `useSpeechTranslation.ts` to prevent memory growth and out-of-order history/subtitles.
 - fix: Propagated `retry-after` headers from Groq Whisper 429 errors in `WhisperManager.ts` to `AsrService.ts` fallback cooldowns, and skipped local Whisper HTTP requests while downloading or when the server process is stopped.
