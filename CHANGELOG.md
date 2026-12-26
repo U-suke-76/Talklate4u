@@ -11,11 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- chore: Fixed 3 npm audit vulnerabilities via `npm audit fix` (`cross-spawn` 7.0.6 -> 7.1.2, `axios` 1.21.1 -> 1.23.0, `minimatch` 11.0.9 -> 11.0.27); 1 high severity dev-only vulnerability remains in `tar` 7.5.24 (constrained to `^7.5.x` by `node-gyp` and `cmake-js`) (`package-lock.json`).
 - feat: Encrypted stored `llm.apiKey` and `whisper.apiKey` in `ConfigManager` using Electron `safeStorage` (`enc:v1:` base64 format with plain-text backward compatibility) (`src/utils/SecretStorage.ts`, `src/managers/ConfigManager.ts`, `tests/unit/SecretStorage.test.ts`).
 - chore: Added `colab.txt` to `.gitignore` and removed the untracked local OAuth token file.
 
 ### Changed
 
+- chore: Updated SemVer-compatible dependencies via `npm update` (`electron` 45.5.0 -> 45.8.2, `@electron-forge/*` 8.0.1 -> 8.1.2, `openai` 7.65.0 -> 7.82.1, `vite` 8.4.0 -> 8.4.6, `@vitejs/plugin-react` 6.3.0 -> 6.4.0, `@wllama/wllama` 4.0.0 -> 4.1.0, `sherpa-onnx-node` 2.0.3 -> 2.0.4, `fflate` 0.8.3 -> 0.8.4, `form-data` 4.0.6 -> 4.0.7, `jimp` 2.2.1 -> 2.3.1, `playwright` / `@playwright/test` 1.65.1 -> 1.66.1, `postcss` 8.5.34 -> 8.5.35, `prettier` 3.10.1 -> 3.10.3, `tailwind-merge` 3.7.1 -> 3.7.3, `@types/react` 19.3.3 -> 19.3.4, `@typescript-eslint/*` 8.74.0 -> 8.77.0, `eslint-config-prettier` 10.1.9 -> 10.2.0) (`package-lock.json`).
 - chore: Added `.gitattributes` to enforce LF line endings across text files (CRLF for `.bat`/`.cmd`, binary flags for media/model assets) matching Prettier configuration.
 - test: Added unit tests covering `FileDownloader`, `GlossaryResolver`, `TranslationService` core flows (2-stage broadcast, streaming throttle, retries, short-input discard), `OverlayServer`, `audioUtils`, and `PlamoLocalService` execution serialization (`tests/unit/FileDownloader.test.ts`, `tests/unit/GlossaryResolver.test.ts`, `tests/unit/TranslationServiceCore.test.ts`, `tests/unit/OverlayServer.test.ts`, `tests/unit/audioUtils.test.ts`, `tests/unit/WllamaEngine.test.ts`), and updated `tests/audio.spec.ts` selectors to match current UI labels (`Server Offline (Check Settings)`, `SRC:`).
 - refactor: Unified `preload.ts` IPC subscriptions (`onTranslationPartial`, `onDownloadProgress`, `onSystemLog`, `onOpenSettings`, `onPlamoTranslateRequest`) to return unsubscribe functions and cleaned them up in `App.tsx`, `usePlamoLocal.ts`, `useServerStatus.ts`, and `useSpeechTranslation.ts` (`src/preload.ts`, `src/electron.d.ts`).
