@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       chat_template_kwargs?: Record<string, unknown>;
       fallbackPrompt?: string;
       temperature?: number;
+      maxTokens?: number;
+      inputText?: string;
       stream?: boolean;
     }) => void,
   ) => {
@@ -72,6 +74,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         chat_template_kwargs?: Record<string, unknown>;
         fallbackPrompt?: string;
         temperature?: number;
+        maxTokens?: number;
+        inputText?: string;
         stream?: boolean;
       },
     ) => callback(payload);

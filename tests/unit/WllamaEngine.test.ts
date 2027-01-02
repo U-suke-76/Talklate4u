@@ -131,7 +131,10 @@ describe('PlamoLocalService', () => {
     await service.ensureLoaded('plamo-3-translate-0.8b');
     await service.ensureLoaded('plamo-3-translate-0.8b');
 
-    expect(mockLoadModelFromHF).toHaveBeenCalledTimes(1);
+    expect(mockLoadModelFromUrl).toHaveBeenCalledTimes(1);
+    expect(mockLoadModelFromUrl.mock.calls[0][0]).toContain(
+      'pfnet/plamo-3-translate-0.8b-GGUF/resolve/dbeb0856cb0b004b484f190bb71dd65876297013/',
+    );
     expect(mockExit).not.toHaveBeenCalled();
     expect(service.getStatus()).toEqual({
       ready: true,
@@ -148,12 +151,9 @@ describe('PlamoLocalService', () => {
     await service.ensureLoaded('plamo-3-translate-2b');
 
     expect(mockExit).toHaveBeenCalledTimes(1);
-    expect(mockLoadModelFromHF).toHaveBeenCalledTimes(2);
-    expect(mockLoadModelFromHF.mock.calls[1][0]).toEqual(
-      expect.objectContaining({
-        repo: 'pfnet/plamo-3-translate-2b-GGUF',
-        file: 'plamo-3-translate-2b-Q4_K_M.gguf',
-      }),
+    expect(mockLoadModelFromUrl).toHaveBeenCalledTimes(2);
+    expect(mockLoadModelFromUrl.mock.calls[1][0]).toContain(
+      'pfnet/plamo-3-translate-2b-GGUF/resolve/232fbd7916519edecddfdae0beae7e76fe70453f/',
     );
     expect(service.getStatus().model).toBe('plamo-3-translate-2b');
   });
@@ -202,7 +202,7 @@ describe('PlamoLocalService', () => {
 
   it('waits for in-flight model load and then switches when a different model is requested', async () => {
     let resolveFirst!: () => void;
-    mockLoadModelFromHF
+    mockLoadModelFromUrl
       .mockImplementationOnce(
         () =>
           new Promise<void>((resolve) => {
@@ -218,9 +218,42 @@ describe('PlamoLocalService', () => {
     resolveFirst();
     await Promise.all([load08, load2b]);
 
-    expect(mockLoadModelFromHF).toHaveBeenCalledTimes(2);
+    expect(mockLoadModelFromUrl).toHaveBeenCalledTimes(2);
     expect(mockExit).toHaveBeenCalledTimes(1);
     expect(service.getStatus().model).toBe('plamo-3-translate-2b');
+  });
+
+  it('falls back to CPU after DEGENERATE_SESSION_BLOCKS broken outputs', async () => {
+    const broken = 'あ'.repeat(60);
+    mockCreateChatCompletion
+      .mockResolvedValueOnce({ choices: [{ message: { content: broken } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: broken } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: broken } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: 'こんにちは' } }] });
+
+    const service = PlamoLocalService.getInstance();
+    await service.execute({
+      modelId: 'plamo-3-translate-0.8b',
+      messages: [{ role: 'user', content: 'Hello' }],
+      inputText: 'Hello',
+    });
+    await service.execute({
+      modelId: 'plamo-3-translate-0.8b',
+      messages: [{ role: 'user', content: 'Hello' }],
+      inputText: 'Hello',
+    });
+    const recovered = await service.execute({
+      modelId: 'plamo-3-translate-0.8b',
+      messages: [{ role: 'user', content: 'Hello' }],
+      inputText: 'Hello',
+    });
+
+    expect(recovered).toBe('こんにちは');
+    expect(mockExit).toHaveBeenCalledTimes(1);
+    expect(mockLoadModelFromUrl).toHaveBeenCalledTimes(2);
+    expect(mockLoadModelFromUrl.mock.calls[1][1]).toEqual(
+      expect.objectContaining({ n_gpu_layers: 0 }),
+    );
   });
 
   it('serializes concurrent execute() calls via executionQueue', async () => {

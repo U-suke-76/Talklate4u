@@ -1,4 +1,6 @@
 import { Wllama, AssetsPathConfig, WllamaConfig, WllamaChatMessage } from '@wllama/wllama';
+import { DEGENERATE_SESSION_BLOCKS, isBrokenTranslation } from '../../utils/degenerateDetector';
+import { createStallWatchdog, DEFAULT_STALL_TIMEOUT_MS } from '../../utils/downloadStall';
 
 export interface WllamaEngineOptions {
   wasmUrl?: string;
@@ -12,21 +14,30 @@ export interface WllamaEngineOptions {
   maxTokens?: number;
   kv_unified?: boolean;
   useCache?: boolean;
+  stallTimeoutMs?: number;
   onProgress?: (progress: { loaded: number; total: number; percent: number }) => void;
 }
+
+const PLAMO_PINNED_MODEL_URLS: Record<string, string> = {
+  'plamo-3-translate-0.8b':
+    'https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/dbeb0856cb0b004b484f190bb71dd65876297013/plamo-3-translate-0.8b-Q4_K_M.gguf',
+  'plamo-3-translate-2b':
+    'https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/resolve/232fbd7916519edecddfdae0beae7e76fe70453f/plamo-3-translate-2b-Q4_K_M.gguf',
+};
 
 export class WllamaEngine {
   private wllama: Wllama | null = null;
   private options: WllamaEngineOptions;
   private isLoaded = false;
   private isInitializing = false;
+  private cpuFallbackPromise: Promise<boolean> | null = null;
 
   constructor(options: WllamaEngineOptions) {
     this.options = {
       nCtx: 4096,
       n_gpu_layers: 99,
       nThreads: 1,
-      temperature: 0.2,
+      temperature: 0,
       maxTokens: 256,
       kv_unified: false,
       useCache: true,
@@ -62,14 +73,26 @@ export class WllamaEngine {
       console.log('[WllamaEngine] Initializing Wllama WebGPU context with config:', pathConfig);
       this.wllama = new Wllama(pathConfig, wllamaConfig);
 
+      const abortController = new AbortController();
+      const stallWatchdog = createStallWatchdog(
+        this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS,
+        () => abortController.abort(),
+      );
+
       const downloadParams = {
         n_ctx: this.options.nCtx ?? 4096,
         n_gpu_layers: this.options.n_gpu_layers ?? 99,
         n_threads: this.options.nThreads ?? 1,
         kv_unified: this.options.kv_unified ?? false,
         useCache: this.options.useCache ?? true,
+        signal: abortController.signal,
         progressCallback: ({ loaded, total }: { loaded: number; total: number }) => {
           const percent = total > 0 ? Math.round((loaded / total) * 100) : 0;
+          if (total > 0 && loaded >= total) {
+            stallWatchdog.stop();
+          } else {
+            stallWatchdog.touch();
+          }
           this.options.onProgress?.({ loaded, total, percent });
         },
       };
@@ -80,44 +103,54 @@ export class WllamaEngine {
 
       const loadModel = async (useCache: boolean) => {
         const params = { ...downloadParams, useCache };
-        if (this.options.hfModelId) {
-          console.log(
-            `[WllamaEngine] Loading from HF: ${this.options.hfModelId} / ${this.options.hfFile} (useCache=${useCache})`,
-          );
-          await this.wllama!.loadModelFromHF(
-            {
-              repo: this.options.hfModelId,
-              file: this.options.hfFile,
-              quant: this.options.hfFile ? undefined : 'Q4_K_M',
-            },
-            params,
-          );
-        } else if (this.options.modelUrl) {
+        if (this.options.modelUrl) {
           console.log(
             `[WllamaEngine] Loading from URL: ${this.options.modelUrl} (useCache=${useCache})`,
           );
-          await this.wllama!.loadModelFromUrl(this.options.modelUrl, params);
+          await Promise.race([
+            this.wllama!.loadModelFromUrl(this.options.modelUrl, params),
+            stallWatchdog.promise,
+          ]);
+        } else if (this.options.hfModelId) {
+          console.log(
+            `[WllamaEngine] Loading from HF: ${this.options.hfModelId} / ${this.options.hfFile} (useCache=${useCache})`,
+          );
+          await Promise.race([
+            this.wllama!.loadModelFromHF(
+              {
+                repo: this.options.hfModelId,
+                file: this.options.hfFile,
+                quant: this.options.hfFile ? undefined : 'Q4_K_M',
+              },
+              params,
+            ),
+            stallWatchdog.promise,
+          ]);
         } else {
           throw new Error('hfModelId/hfFile or modelUrl is required');
         }
       };
 
       try {
-        await loadModel(this.options.useCache ?? true);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const isOpfsLockError =
-          msg.includes('removeEntry') ||
-          msg.includes('FileSystemDirectoryHandle') ||
-          msg.includes('NoModificationAllowedError');
-        if (isOpfsLockError && (this.options.useCache ?? true)) {
-          console.warn(
-            '[WllamaEngine] OPFS cache lock detected; retrying model load with useCache=false...',
-          );
-          await loadModel(false);
-        } else {
-          throw err;
+        try {
+          await loadModel(this.options.useCache ?? true);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isOpfsLockError =
+            msg.includes('removeEntry') ||
+            msg.includes('FileSystemDirectoryHandle') ||
+            msg.includes('NoModificationAllowedError');
+          if (isOpfsLockError && (this.options.useCache ?? true)) {
+            console.warn(
+              '[WllamaEngine] OPFS cache lock detected; retrying model load with useCache=false...',
+            );
+            await loadModel(false);
+          } else {
+            throw err;
+          }
         }
+      } finally {
+        stallWatchdog.stop();
       }
       console.log('[WllamaEngine] Model loaded successfully into WebGPU context!');
 
@@ -217,6 +250,36 @@ export class WllamaEngine {
     return response.choices?.[0]?.text ?? '';
   }
 
+  public isGpuEnabled(): boolean {
+    return (this.options.n_gpu_layers ?? 0) > 0;
+  }
+
+  public async fallbackToCpu(): Promise<boolean> {
+    if (!this.isGpuEnabled()) {
+      return false;
+    }
+    if (this.cpuFallbackPromise) {
+      return this.cpuFallbackPromise;
+    }
+
+    this.cpuFallbackPromise = (async () => {
+      try {
+        console.warn('[WllamaEngine] Falling back from WebGPU to CPU (n_gpu_layers: 0)...');
+        this.options.n_gpu_layers = 0;
+        await this.dispose();
+        await this.init();
+        return true;
+      } catch (err) {
+        console.error('[WllamaEngine] CPU fallback initialization failed:', err);
+        return false;
+      } finally {
+        this.cpuFallbackPromise = null;
+      }
+    })();
+
+    return this.cpuFallbackPromise;
+  }
+
   public async dispose(): Promise<void> {
     if (this.wllama) {
       try {
@@ -247,6 +310,7 @@ export class PlamoLocalService {
   private initPromise: Promise<void> | null = null;
   private executionQueue: Promise<unknown> = Promise.resolve();
   private progressText = '';
+  private degenerateHits = 0;
 
   public static getInstance(): PlamoLocalService {
     if (!PlamoLocalService.instance) {
@@ -303,6 +367,7 @@ export class PlamoLocalService {
         onProgress?.(this.progressText);
 
         const engine = new WllamaEngine({
+          modelUrl: PLAMO_PINNED_MODEL_URLS[normalizedModel],
           hfModelId,
           hfFile,
           onProgress: ({ loaded, total, percent }) => {
@@ -320,6 +385,7 @@ export class PlamoLocalService {
         await engine.init();
         this.engine = engine;
         this.currentModelId = normalizedModel;
+        this.degenerateHits = 0;
         this.progressText = '';
       } finally {
         this.initPromise = null;
@@ -337,6 +403,8 @@ export class PlamoLocalService {
     chat_template_kwargs?: Record<string, unknown>;
     fallbackPrompt?: string;
     temperature?: number;
+    maxTokens?: number;
+    inputText?: string;
     onProgress?: (msg: string) => void;
     onChunk?: (delta: string) => void;
   }): Promise<string> {
@@ -347,18 +415,39 @@ export class PlamoLocalService {
         throw new Error('PLaMo Local Engine failed to initialize');
       }
 
-      let rawOutput = await this.engine.chat(options.messages, {
-        temperature: options.temperature,
-        chat_template_kwargs: options.chat_template_kwargs,
-        onChunk: options.onChunk,
-      });
-
-      if (!rawOutput && options.fallbackPrompt) {
-        rawOutput = await this.engine.generate(options.fallbackPrompt, {
+      const runOnce = async () => {
+        let rawOutput = await this.engine!.chat(options.messages, {
           temperature: options.temperature,
-          stop: options.stop,
+          maxTokens: options.maxTokens,
+          chat_template_kwargs: options.chat_template_kwargs,
           onChunk: options.onChunk,
         });
+
+        if (!rawOutput && options.fallbackPrompt) {
+          rawOutput = await this.engine!.generate(options.fallbackPrompt, {
+            temperature: options.temperature,
+            maxTokens: options.maxTokens,
+            stop: options.stop,
+            onChunk: options.onChunk,
+          });
+        }
+        return rawOutput;
+      };
+
+      let rawOutput = await runOnce();
+
+      if (options.inputText && isBrokenTranslation(options.inputText, rawOutput)) {
+        this.degenerateHits += 1;
+        console.warn(
+          `[PlamoLocalService] Degenerate output detected (${this.degenerateHits}/${DEGENERATE_SESSION_BLOCKS}).`,
+        );
+        if (this.degenerateHits >= DEGENERATE_SESSION_BLOCKS && this.engine.isGpuEnabled()) {
+          const switched = await this.engine.fallbackToCpu();
+          if (switched) {
+            this.degenerateHits = 0;
+            rawOutput = await runOnce();
+          }
+        }
       }
 
       return rawOutput;

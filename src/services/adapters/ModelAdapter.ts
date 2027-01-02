@@ -25,6 +25,7 @@ export interface AdapterInput {
   systemPrompt: string;
   history: ConversationHistoryItem[];
   glossary: GlossaryPair[];
+  formStyle?: 'plain' | 'polite';
 }
 
 export interface AdapterRequestPayload {
@@ -103,24 +104,25 @@ export class PlamoAdapter implements IModelAdapter {
       sourceLang: sourceCode || undefined,
       context: contextText || undefined,
       glossary: input.glossary.length > 0 ? input.glossary : undefined,
-      form: 'plain' as const,
+      form: (input.formStyle || 'plain') as 'plain' | 'polite',
     };
 
     const kwargs = buildPlamoChatTemplateKwargs(templateOptions);
+    const fallbackPrompt = buildPlamoPfmlPrompt({
+      text: input.text,
+      ...templateOptions,
+    });
 
     if (this.mode === 'remote') {
       return {
         messages: [{ role: 'user', content: input.text }],
         stop: PLAMO_STOP_TOKENS,
         chat_template_kwargs: kwargs,
+        fallbackPrompt,
       };
     }
 
     const systemMessage = buildPlamoSystemMessage(templateOptions);
-    const fallbackPrompt = buildPlamoPfmlPrompt({
-      text: input.text,
-      ...templateOptions,
-    });
 
     return {
       messages: [

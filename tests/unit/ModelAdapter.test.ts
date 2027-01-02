@@ -40,12 +40,13 @@ describe('ModelAdapter', () => {
       expect(payload.chat_template_kwargs?.target_lang).toBe('ja');
     });
 
-    it('remote モードでは user メッセージのみを返す', () => {
+    it('remote モードでは user メッセージと PFML3 fallbackPrompt を返す', () => {
       const adapter = new PlamoAdapter('remote');
-      const payload = adapter.buildRequest(baseInput);
+      const payload = adapter.buildRequest({ ...baseInput, formStyle: 'polite' });
       expect(payload.messages).toHaveLength(1);
       expect(payload.messages[0].role).toBe('user');
-      expect(payload.fallbackPrompt).toBeUndefined();
+      expect(payload.chat_template_kwargs?.form).toBe('polite');
+      expect(payload.fallbackPrompt).toContain('<|plamo:key|>form<|plamo:val|>polite');
     });
 
     it('1〜2文字入力に対する20文字超の過大出力を破棄する', () => {

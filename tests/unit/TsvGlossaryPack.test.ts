@@ -34,19 +34,30 @@ describe('TsvGlossaryPack', () => {
 
   it('全言語ペアを展開し、エイリアスを代表訳へマッピングする', () => {
     const map = parseTsvGlossary(TSV);
-    expect(map['ko->ja']).toContainEqual({ source: '딜캐', target: '確反' });
-    expect(map['ja->ko']).toContainEqual({ source: '結城晶', target: '아키라' });
-    expect(map['en->ja']).toContainEqual({ source: 'Akira Yuki', target: 'アキラ' });
+    expect(map['ko->ja']).toContainEqual({ source: '딜캐', target: '確反', pos: 'noun' });
+    expect(map['ja->ko']).toContainEqual({ source: '結城晶', target: '아키라', pos: 'noun' });
+    expect(map['en->ja']).toContainEqual({ source: 'Akira Yuki', target: 'アキラ', pos: 'noun' });
     // longest-first
     const lens = map['ko->ja'].map((p) => p.source.length);
     expect(lens).toEqual([...lens].sort((a, b) => b - a));
   });
 
+  it('dir 列で翻訳方向を制限し、pos 列の拡張品詞を正規化する', () => {
+    const dirTsv = [
+      'pos\tja\tko\tdir',
+      'interj\tおお\t엌\tko->ja',
+      'verb\t勝つ\t이기다\tja->ko',
+    ].join('\n');
+    const map = parseTsvGlossary(dirTsv);
+    expect(map['ko->ja']).toEqual([{ source: '엌', target: 'おお', pos: 'interjection' }]);
+    expect(map['ja->ko']).toEqual([{ source: '勝つ', target: '이기다', pos: 'verb' }]);
+  });
+
   it('入力に含まれる用語のみを返す（最長一致・重複排除）', () => {
     const matcher = new GlossaryPackMatcher(parseTsvGlossary(TSV));
     expect(matcher.match('유키 아키라 딜캐 잘하네', 'ko', 'ja')).toEqual([
-      { source: '유키 아키라', target: 'アキラ' },
-      { source: '딜캐', target: '確反' },
+      { source: '유키 아키라', target: 'アキラ', pos: 'noun' },
+      { source: '딜캐', target: '確反', pos: 'noun' },
     ]);
     expect(matcher.match('오늘 날씨 좋다', 'ko', 'ja')).toEqual([]);
   });
@@ -54,13 +65,37 @@ describe('TsvGlossaryPack', () => {
   it('短いハングル用語は単語途中で誤爆しない', () => {
     const matcher = new GlossaryPackMatcher(parseTsvGlossary(TSV));
     expect(matcher.match('에스컬레이터 탔어', 'ko', 'ja')).toEqual([]);
-    expect(matcher.match('레이 강하다', 'ko', 'ja')).toEqual([{ source: '레이', target: 'レイ' }]);
+    expect(matcher.match('레이 강하다', 'ko', 'ja')).toEqual([
+      { source: '레이', target: 'レイ', pos: 'noun' },
+    ]);
+  });
+
+  it('非名詞の短いハングル用語は末尾境界を守り、カタカナ・ひらがな境界も誤爆しない', () => {
+    const boundaryTsv = [
+      'pos\tja\tko',
+      'greeting\tやあ\t안뇽',
+      'noun\tソウル\t소울',
+      'phrase\tはい\t네',
+    ].join('\n');
+    const matcher = new GlossaryPackMatcher(parseTsvGlossary(boundaryTsv));
+    expect(matcher.match('안뇽하세요', 'ko', 'ja')).toEqual([]);
+    expect(matcher.match('안뇽!', 'ko', 'ja')).toEqual([
+      { source: '안뇽', target: 'やあ', pos: 'greeting' },
+    ]);
+    expect(matcher.match('ソウルハッカーズ', 'ja', 'ko')).toEqual([]);
+    expect(matcher.match('ソウル・キャリバー', 'ja', 'ko')).toEqual([
+      { source: 'ソウル', target: '소울', pos: 'noun' },
+    ]);
+    expect(matcher.match('わるいこはいねーがー', 'ja', 'ko')).toEqual([]);
+    expect(matcher.match('はい、そうです', 'ja', 'ko')).toEqual([
+      { source: 'はい', target: '네', pos: 'phrase' },
+    ]);
   });
 
   it('英語は単語境界で大文字小文字を無視してマッチする', () => {
     const matcher = new GlossaryPackMatcher(parseTsvGlossary(TSV));
     expect(matcher.match('nice ELBOW!', 'en', 'ja')).toEqual([
-      { source: 'Elbow', target: 'エルボー' },
+      { source: 'Elbow', target: 'エルボー', pos: 'noun' },
     ]);
     expect(matcher.match('elbowroom', 'en', 'ja')).toEqual([]);
   });

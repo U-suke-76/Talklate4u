@@ -255,6 +255,33 @@ export const LlmSettingsTab: React.FC<LlmSettingsTabProps> = ({
           LLM generates text (Groq, OpenAI Compatible, and PLaMo Local).
         </p>
       </div>
+
+      {/* Japanese Form Style (PLaMo) */}
+      <label className="font-bold text-gray-300" htmlFor="llm-form-style">
+        Form Style (JA)
+      </label>
+      <div className="flex flex-col gap-1">
+        <select
+          id="llm-form-style"
+          className="select select-bordered w-full"
+          value={config.translation?.formStyle || 'plain'}
+          onChange={(e) =>
+            onChange({
+              ...config,
+              translation: {
+                ...config.translation,
+                formStyle: e.target.value as 'plain' | 'polite',
+              },
+            })
+          }
+        >
+          <option value="plain">Plain (常体 / だ・である)</option>
+          <option value="polite">Polite (敬体 / です・ます)</option>
+        </select>
+        <p className="text-xs text-gray-400">
+          Preferred Japanese speech style used by PLaMo 3 Translate.
+        </p>
+      </div>
     </div>
   );
 };

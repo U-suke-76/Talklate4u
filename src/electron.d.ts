@@ -47,6 +47,8 @@ export interface ElectronAPI {
       chat_template_kwargs?: Record<string, unknown>;
       fallbackPrompt?: string;
       temperature?: number;
+      maxTokens?: number;
+      inputText?: string;
       stream?: boolean;
     }) => void,
   ) => () => void;

@@ -70,6 +70,8 @@ export function usePlamoLocal(
           chat_template_kwargs: payload.chat_template_kwargs,
           fallbackPrompt: payload.fallbackPrompt,
           temperature: payload.temperature,
+          maxTokens: payload.maxTokens,
+          inputText: payload.inputText,
           onProgress: logPlamoProgress,
           onChunk: payload.stream
             ? (delta) => {

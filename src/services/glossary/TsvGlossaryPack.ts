@@ -8,9 +8,67 @@
 
 import { unzipSync } from 'fflate';
 
+export type GlossaryCategory =
+  'noun' | 'greeting' | 'phrase' | 'interjection' | 'verb' | 'adjective' | 'adverb';
+
 export interface GlossaryPair {
   source: string;
   target: string;
+  pos?: GlossaryCategory;
+}
+
+/**
+ * Checks whether a `dir` column specification (e.g. "ja->*", "ko->ja", "ja->ko,en->ko")
+ * allows the given `sLang -> tLang` direction. Empty/omitted allows all directions.
+ */
+export function isDirectionAllowed(
+  dirCell: string | undefined,
+  sLang: string,
+  tLang: string,
+): boolean {
+  if (!dirCell || !dirCell.trim()) return true;
+  const rules = dirCell
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter((r) => r.length > 0);
+  if (rules.length === 0) return true;
+
+  for (const rule of rules) {
+    const parts = rule.split('->').map((p) => p.trim());
+    if (parts.length !== 2) continue;
+    const [ruleSrc, ruleTgt] = parts;
+    const srcMatch = ruleSrc === '*' || ruleSrc === sLang;
+    const tgtMatch = ruleTgt === '*' || ruleTgt === tLang;
+    if (srcMatch && tgtMatch) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a TSV `pos` column value to a supported GlossaryCategory.
+ */
+export function normalizeGlossaryCategory(rawPos: string | undefined): GlossaryCategory {
+  const normalized = (rawPos ?? '').trim().toLowerCase();
+  switch (normalized) {
+    case 'greeting':
+      return 'greeting';
+    case 'phrase':
+      return 'phrase';
+    case 'interjection':
+    case 'interj':
+      return 'interjection';
+    case 'verb':
+      return 'verb';
+    case 'adjective':
+    case 'adj':
+      return 'adjective';
+    case 'adverb':
+    case 'adv':
+      return 'adverb';
+    case 'noun':
+    default:
+      return 'noun';
+  }
 }
 
 /** Language-pair keyed map, e.g. `{ 'ko->ja': [{ source: '아키라', target: 'アキラ' }] }` */
@@ -47,7 +105,7 @@ export function parseAliases(cell: string | undefined): string[] {
  */
 export function parseTsvGlossary(contents: string | string[]): GlossaryPairMap {
   const list = Array.isArray(contents) ? contents : [contents];
-  const pairMaps: Record<string, Map<string, string>> = {};
+  const pairMaps: Record<string, Map<string, { target: string; pos: GlossaryCategory }>> = {};
 
   for (const content of list) {
     if (!content) continue;
@@ -60,26 +118,44 @@ export function parseTsvGlossary(contents: string | string[]): GlossaryPairMap {
     const headers = lines[0].split('\t').map((h) => h.trim().toLowerCase());
     const hasPosCol = ['pos', 'category', 'type'].includes(headers[0]);
     const langStart = hasPosCol ? 1 : 0;
-    const langHeaders = headers.slice(langStart).map((h) => normalizePackLang(h));
+
+    let dirColIndex = -1;
+    const langCols: Array<{ lang: string; index: number }> = [];
+    for (let i = langStart; i < headers.length; i++) {
+      const h = headers[i];
+      if (h === 'dir' || h === 'direction') {
+        dirColIndex = i;
+      } else {
+        const lang = normalizePackLang(h);
+        if (lang) {
+          langCols.push({ lang, index: i });
+        }
+      }
+    }
 
     for (const row of lines.slice(1)) {
       const cols = row.split('\t');
+      const rowPos: GlossaryCategory = hasPosCol ? normalizeGlossaryCategory(cols[0]) : 'noun';
+      const dirCell = dirColIndex >= 0 ? cols[dirColIndex] : undefined;
       const langData: Record<string, string[]> = {};
-      langHeaders.forEach((lang, i) => {
-        if (!lang) return;
-        const aliases = parseAliases(cols[langStart + i]);
+      for (const { lang, index } of langCols) {
+        const aliases = parseAliases(cols[index]);
         if (aliases.length > 0) langData[lang] = aliases;
-      });
+      }
 
       const langs = Object.keys(langData);
       for (const sLang of langs) {
         for (const tLang of langs) {
           if (sLang === tLang) continue;
+          if (!isDirectionAllowed(dirCell, sLang, tLang)) continue;
           const key = `${sLang}->${tLang}`;
-          const map = (pairMaps[key] ??= new Map<string, string>());
+          const map = (pairMaps[key] ??= new Map<
+            string,
+            { target: string; pos: GlossaryCategory }
+          >());
           const target = langData[tLang][0];
           for (const term of langData[sLang]) {
-            if (!map.has(term)) map.set(term, target);
+            if (!map.has(term)) map.set(term, { target, pos: rowPos });
           }
         }
       }
@@ -88,9 +164,11 @@ export function parseTsvGlossary(contents: string | string[]): GlossaryPairMap {
 
   const result: GlossaryPairMap = {};
   for (const [key, map] of Object.entries(pairMaps)) {
-    result[key] = Array.from(map, ([source, target]) => ({ source, target })).sort(
-      (a, b) => b.source.length - a.source.length,
-    );
+    result[key] = Array.from(map, ([source, val]) => ({
+      source,
+      target: val.target,
+      pos: val.pos,
+    })).sort((a, b) => b.source.length - a.source.length);
   }
   return result;
 }
@@ -139,6 +217,28 @@ export function getMaxTermsByLength(textLength: number): number {
 }
 
 const HANGUL_REGEX = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
+const KANJI_REGEX = /[\u4E00-\u9FFF]/;
+
+function isKatakanaChar(char: string | undefined): boolean {
+  if (!char) return false;
+  const code = char.charCodeAt(0);
+  // Exclude middle dot (U+30FB) so it acts as a word separator; include prolonged sound mark (U+30FC).
+  return code >= 0x30a1 && code <= 0x30ff && code !== 0x30fb;
+}
+
+function isKatakanaOnly(word: string): boolean {
+  return /^[\u30A1-\u30FA\u30FC-\u30FF]+$/.test(word);
+}
+
+function isHiraganaChar(char: string | undefined): boolean {
+  if (!char) return false;
+  const code = char.charCodeAt(0);
+  return (code >= 0x3041 && code <= 0x3096) || code === 0x30fc;
+}
+
+function isHiraganaOnly(word: string): boolean {
+  return /^[\u3041-\u3096\u30FC]+$/.test(word);
+}
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -147,7 +247,7 @@ function escapeRegex(str: string): string {
 interface CompiledEntry {
   pair: GlossaryPair;
   lower: string;
-  kind: 'ascii' | 'hangul' | 'cjk';
+  kind: 'ascii' | 'hangul' | 'katakana' | 'hiragana' | 'cjk';
   regex?: RegExp;
 }
 
@@ -161,7 +261,16 @@ function compileEntry(pair: GlossaryPair): CompiledEntry {
       regex: new RegExp(`(?:^|[^a-zA-Z0-9])(${escapeRegex(pair.source)})(?:$|[^a-zA-Z0-9])`, 'i'),
     };
   }
-  return { pair, lower, kind: HANGUL_REGEX.test(pair.source) ? 'hangul' : 'cjk' };
+  if (HANGUL_REGEX.test(pair.source)) {
+    return { pair, lower, kind: 'hangul' };
+  }
+  if (isKatakanaOnly(pair.source)) {
+    return { pair, lower, kind: 'katakana' };
+  }
+  if (isHiraganaOnly(pair.source)) {
+    return { pair, lower, kind: 'hiragana' };
+  }
+  return { pair, lower, kind: 'cjk' };
 }
 
 function findSpan(entry: CompiledEntry, text: string, textLower: string) {
@@ -176,12 +285,53 @@ function findSpan(entry: CompiledEntry, text: string, textLower: string) {
 
   if (entry.kind === 'hangul') {
     // Short Hangul terms (<=2 chars) must not start in the middle of a Hangul word.
+    // Non-noun short Hangul terms (greetings/phrases/interjections) also require a non-Hangul trailing char.
+    const requireTrailingBoundary =
+      entry.pair.source.length <= 2 && (entry.pair.pos || 'noun') !== 'noun';
     let from = 0;
     while (from < textLower.length) {
       const idx = textLower.indexOf(entry.lower, from);
       if (idx === -1) break;
-      const before = idx > 0 ? text[idx - 1] : '';
-      if (entry.pair.source.length >= 3 || !HANGUL_REGEX.test(before)) {
+      const before = idx > 0 ? text[idx - 1] : undefined;
+      const after =
+        idx + entry.pair.source.length < text.length
+          ? text[idx + entry.pair.source.length]
+          : undefined;
+      const leadingOk = entry.pair.source.length >= 3 || !HANGUL_REGEX.test(before ?? '');
+      const trailingOk = !requireTrailingBoundary || !HANGUL_REGEX.test(after ?? '');
+      if (leadingOk && trailingOk) {
+        return { start: idx, end: idx + entry.pair.source.length };
+      }
+      from = idx + 1;
+    }
+    return null;
+  }
+
+  if (entry.kind === 'katakana') {
+    let from = 0;
+    while (from < textLower.length) {
+      const idx = textLower.indexOf(entry.lower, from);
+      if (idx === -1) break;
+      const before = idx > 0 ? text[idx - 1] : undefined;
+      const after =
+        idx + entry.pair.source.length < text.length
+          ? text[idx + entry.pair.source.length]
+          : undefined;
+      if (!isKatakanaChar(before) && !isKatakanaChar(after)) {
+        return { start: idx, end: idx + entry.pair.source.length };
+      }
+      from = idx + 1;
+    }
+    return null;
+  }
+
+  if (entry.kind === 'hiragana' && entry.pair.source.length <= 4) {
+    let from = 0;
+    while (from < textLower.length) {
+      const idx = textLower.indexOf(entry.lower, from);
+      if (idx === -1) break;
+      const before = idx > 0 ? text[idx - 1] : undefined;
+      if (!isHiraganaChar(before)) {
         return { start: idx, end: idx + entry.pair.source.length };
       }
       from = idx + 1;
@@ -201,14 +351,34 @@ export class GlossaryPackMatcher {
 
   public constructor(private readonly map: GlossaryPairMap) {}
 
-  private getCandidates(sourceLang: string, targetLang: string): CompiledEntry[] {
-    const key = `${sourceLang || 'auto'}->${targetLang}`;
+  private getCandidates(
+    sourceLang: string,
+    targetLang: string,
+    hasKanjiInText: boolean,
+  ): CompiledEntry[] {
+    const key = `${sourceLang || 'auto'}->${targetLang}:kanji=${hasKanjiInText ? '1' : '0'}`;
     const cached = this.cache.get(key);
     if (cached) return cached;
 
     let pairs: GlossaryPair[];
     if (sourceLang) {
-      pairs = this.map[`${sourceLang}->${targetLang}`] || [];
+      const lists: GlossaryPair[][] = [this.map[`${sourceLang}->${targetLang}`] || []];
+      // Only supplement with Japanese kanji dictionary when source is Chinese (never mix zh into ja).
+      if (sourceLang === 'zh' && hasKanjiInText) {
+        lists.push(this.map[`ja->${targetLang}`] || []);
+      }
+      const seen = new Set<string>();
+      pairs = [];
+      for (const list of lists) {
+        for (const p of list) {
+          const lower = p.source.toLowerCase();
+          if (!seen.has(lower)) {
+            seen.add(lower);
+            pairs.push(p);
+          }
+        }
+      }
+      pairs.sort((a, b) => b.source.length - a.source.length);
     } else {
       // Unknown source: merge every list heading to the target language.
       const seen = new Set<string>();
@@ -241,6 +411,7 @@ export class GlossaryPackMatcher {
     const tgt = normalizePackLang(targetLang);
     if (!tgt) return [];
     const src = normalizePackLang(sourceLang);
+    const hasKanjiInText = src === 'zh' && KANJI_REGEX.test(text);
     const limit = maxTerms ?? getMaxTermsByLength(text.length);
 
     const textLower = text.toLowerCase();
@@ -248,7 +419,7 @@ export class GlossaryPackMatcher {
     const ranges: Array<{ start: number; end: number }> = [];
     const seenTargets = new Set<string>();
 
-    for (const entry of this.getCandidates(src, tgt)) {
+    for (const entry of this.getCandidates(src, tgt, hasKanjiInText)) {
       if (result.length >= limit) break;
       const span = findSpan(entry, text, textLower);
       if (!span) continue;

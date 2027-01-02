@@ -137,6 +137,7 @@ export const AppConfigSchema = z.object({
   translation: z.object({
     targetLang: z.string(),
     streamingDisplay: z.boolean().optional().default(false),
+    formStyle: z.enum(['plain', 'polite']).optional().default('plain'),
   }),
   vad: z.object({
     silenceDurationMs: z.number(),
@@ -187,7 +188,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     groqModels: [],
     fallbackToPlamoLocal: false,
   },
-  translation: { targetLang: 'auto', streamingDisplay: false },
+  translation: { targetLang: 'auto', streamingDisplay: false, formStyle: 'plain' },
   app: { defaultMicName: '' },
   vad: {
     silenceDurationMs: 500,

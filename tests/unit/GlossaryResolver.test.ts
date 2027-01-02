@@ -76,7 +76,7 @@ describe('GlossaryResolver', () => {
 
     expect(combined).toEqual([
       { source: 'ウルト', target: 'Ultimate' }, // User entry wins over UltPack
-      { source: '味方', target: 'Ally' }, // From enabled pack
+      { source: '味方', target: 'Ally', pos: 'noun' }, // From enabled pack
     ]);
   });
 
@@ -84,14 +84,14 @@ describe('GlossaryResolver', () => {
     const resolver = new GlossaryResolver();
 
     const first = resolver.resolveCombined([], [packV1], 'ja', 'en', '味方', true);
-    expect(first).toEqual([{ source: '味方', target: 'Ally' }]);
+    expect(first).toEqual([{ source: '味方', target: 'Ally', pos: 'noun' }]);
 
     const packV2: GlossaryPack = {
       ...packV1,
       contents: ['pos\tja\ten\tko\tzh\nnoun\t味方\tTeammate\t아군\t队友'],
     };
     const second = resolver.resolveCombined([], [packV2], 'ja', 'en', '味方', true);
-    expect(second).toEqual([{ source: '味方', target: 'Teammate' }]);
+    expect(second).toEqual([{ source: '味方', target: 'Teammate', pos: 'noun' }]);
   });
 
   it('formats non-empty glossary block and returns empty string when nothing matches', () => {

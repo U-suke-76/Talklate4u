@@ -19,6 +19,8 @@ import { GlossaryResolver } from './glossary/GlossaryResolver';
 import { ConversationHistory } from './translation/ConversationHistory';
 import { isNoiseOrHallucination } from './translation/NoiseFilter';
 import { fetchGroqModels } from './translation/GroqModelCatalog';
+import { sanitizeTranslationInput } from '../utils/unicodeSanitize';
+import { completionTokenBudget } from '../utils/tokenBudget';
 
 export class TranslationService {
   private openaiClient: OpenAI | null = null;
@@ -43,6 +45,8 @@ export class TranslationService {
         chat_template_kwargs?: Record<string, unknown>;
         fallbackPrompt?: string;
         temperature?: number;
+        maxTokens?: number;
+        inputText?: string;
         onChunk?: (delta: string) => void;
       }) => Promise<string>)
     | null = null;
@@ -63,6 +67,8 @@ export class TranslationService {
       chat_template_kwargs?: Record<string, unknown>;
       fallbackPrompt?: string;
       temperature?: number;
+      maxTokens?: number;
+      inputText?: string;
       onChunk?: (delta: string) => void;
     }) => Promise<string>,
   ) {
@@ -237,10 +243,12 @@ export class TranslationService {
         systemPrompt,
         history: recentHistory,
         glossary: matchedGlossary,
+        formStyle: config.translation?.formStyle,
       });
+      const maxTokens = completionTokenBudget(text);
 
       console.log(
-        `[TranslationService] Provider="${isFallback ? 'plamo-local(fallback)' : 'plamo-local'}" Adapter="${adapter.family}" Model="${modelId}" (lang="${detectedLanguage}" -> "${targetLang}", ctx:${recentHistory.length}, gls:${matchedGlossary.length})`,
+        `[TranslationService] Provider="${isFallback ? 'plamo-local(fallback)' : 'plamo-local'}" Adapter="${adapter.family}" Model="${modelId}" (lang="${detectedLanguage}" -> "${targetLang}", ctx:${recentHistory.length}, gls:${matchedGlossary.length}, maxTokens:${maxTokens})`,
       );
 
       const maxGenRetries = 3;
@@ -248,7 +256,7 @@ export class TranslationService {
       let duration = 0;
 
       for (let genAttempt = 1; genAttempt <= maxGenRetries; genAttempt++) {
-        const currentTemperature = Number((0.2 + (genAttempt - 1) * 0.1).toFixed(1));
+        const currentTemperature = Number(((genAttempt - 1) * 0.1).toFixed(1));
         const onChunk = config.translation?.streamingDisplay
           ? this.createStreamChunkHandler(
               subtitleId,
@@ -264,6 +272,8 @@ export class TranslationService {
           chat_template_kwargs: adapterRequest.chat_template_kwargs,
           fallbackPrompt: adapterRequest.fallbackPrompt,
           temperature: currentTemperature,
+          maxTokens,
+          inputText: text,
           onChunk,
         });
         duration = Date.now() - start;
@@ -319,7 +329,9 @@ export class TranslationService {
     detectedLanguage?: string,
     logId?: number,
   ): Promise<{ text?: string | null; error?: string }> {
-    if (!text.trim()) return { text: '' };
+    const sanitizedText = sanitizeTranslationInput(text, 'careful');
+    if (!sanitizedText.trim()) return { text: '' };
+    text = sanitizedText;
 
     if (isNoiseOrHallucination(text)) {
       console.log(`[TranslationService] Filtered/Hallucination ignored: "${text}"`);
@@ -441,7 +453,9 @@ export class TranslationService {
           systemPrompt,
           history: recentHistory,
           glossary: matchedGlossary,
+          formStyle: config.translation?.formStyle,
         });
+        const maxTokens = adapter.family === 'plamo' ? completionTokenBudget(text) : undefined;
 
         console.log(
           `[TranslationService] Provider="${config.llm.provider}" Adapter="${adapter.family}" Model="${modelToUse}" (lang="${detectedLanguage}" -> "${targetLang}", ctx:${recentHistory.length}, gls:${matchedGlossary.length})`,
@@ -469,6 +483,7 @@ export class TranslationService {
             messages: adapterRequest.messages,
             model: modelToUse,
             temperature: currentTemperature,
+            ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
             ...(adapterRequest.extraBody || {}),
           };
 
@@ -479,44 +494,99 @@ export class TranslationService {
             baseRequestBody.chat_template_kwargs = adapterRequest.chat_template_kwargs;
           }
 
-          if (config.translation?.streamingDisplay) {
-            const stream = await client.chat.completions.create({
-              ...(baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming),
-              stream: true,
-            });
-
-            const handleChunk = this.createStreamChunkHandler(
-              subtitleId,
-              text,
-              (raw) => adapter.cleanPartialOutput(raw),
-              logId,
-            );
-            for await (const chunk of stream) {
-              const delta = chunk.choices[0]?.delta?.content;
-              if (!delta) continue;
-              result += delta;
-              handleChunk(delta);
+          const runCompletionsFallback = async (): Promise<string> => {
+            if (!adapterRequest.fallbackPrompt) {
+              throw new Error('No fallback prompt available for /v1/completions');
             }
-            duration = Date.now() - start;
-          } else {
-            const completion = await client.chat.completions.create(
-              baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-            );
-            duration = Date.now() - start;
+            const compMaxTokens = maxTokens ?? completionTokenBudget(text);
+            if (config.translation?.streamingDisplay) {
+              const stream = await client.completions.create({
+                model: modelToUse,
+                prompt: adapterRequest.fallbackPrompt,
+                temperature: 0,
+                max_tokens: compMaxTokens,
+                stop: adapterRequest.stop,
+                stream: true,
+              });
+              const handleChunk = this.createStreamChunkHandler(
+                subtitleId,
+                text,
+                (raw) => adapter.cleanPartialOutput(raw),
+                logId,
+              );
+              let textAcc = '';
+              for await (const chunk of stream) {
+                const delta = chunk.choices[0]?.text;
+                if (!delta) continue;
+                textAcc += delta;
+                handleChunk(delta);
+              }
+              return textAcc;
+            }
+            const completion = await client.completions.create({
+              model: modelToUse,
+              prompt: adapterRequest.fallbackPrompt,
+              temperature: 0,
+              max_tokens: compMaxTokens,
+              stop: adapterRequest.stop,
+              stream: false,
+            });
+            return completion.choices[0]?.text || '';
+          };
 
-            const choiceMsg = completion.choices[0]?.message as
-              | {
-                  content?: string | null;
-                  reasoning?: string | null;
-                  reasoning_content?: string | null;
-                }
-              | undefined;
-            result = choiceMsg?.content || '';
+          try {
+            if (config.translation?.streamingDisplay) {
+              const stream = await client.chat.completions.create({
+                ...(baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming),
+                stream: true,
+              });
 
-            console.debug(
-              `[TranslationService] LLM response (JSON):`,
-              JSON.stringify(completion, null, 2),
+              const handleChunk = this.createStreamChunkHandler(
+                subtitleId,
+                text,
+                (raw) => adapter.cleanPartialOutput(raw),
+                logId,
+              );
+              for await (const chunk of stream) {
+                const delta = chunk.choices[0]?.delta?.content;
+                if (!delta) continue;
+                result += delta;
+                handleChunk(delta);
+              }
+              duration = Date.now() - start;
+            } else {
+              const completion = await client.chat.completions.create(
+                baseRequestBody as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+              );
+              duration = Date.now() - start;
+
+              const choiceMsg = completion.choices[0]?.message as
+                | {
+                    content?: string | null;
+                    reasoning?: string | null;
+                    reasoning_content?: string | null;
+                  }
+                | undefined;
+              result = choiceMsg?.content || '';
+
+              console.debug(
+                `[TranslationService] LLM response (JSON):`,
+                JSON.stringify(completion, null, 2),
+              );
+            }
+          } catch (chatErr: unknown) {
+            const status = (chatErr as { status?: number })?.status;
+            const canFallbackCompletions =
+              Boolean(adapterRequest.fallbackPrompt) &&
+              (status === 400 || status === 404 || status === 405 || status === 501);
+            if (!canFallbackCompletions) {
+              throw chatErr;
+            }
+            console.warn(
+              `[TranslationService] chat.completions failed (HTTP ${status}); falling back to /v1/completions with PFML3 prompt...`,
             );
+            result = await runCompletionsFallback();
+            duration = Date.now() - start;
           }
 
           console.debug(`[TranslationService] LLM response (raw):`, result);
