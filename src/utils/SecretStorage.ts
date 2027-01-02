@@ -72,6 +72,14 @@ export function encryptConfigSecrets(config: AppConfig, storage?: SafeStorageLik
       ...config.whisper,
       apiKey: encryptSecret(config.whisper.apiKey, storage),
     },
+    ...(config.obs
+      ? {
+          obs: {
+            ...config.obs,
+            password: encryptSecret(config.obs.password, storage) ?? '',
+          },
+        }
+      : {}),
   };
 }
 
@@ -86,5 +94,13 @@ export function decryptConfigSecrets(config: AppConfig, storage?: SafeStorageLik
       ...config.whisper,
       apiKey: decryptSecret(config.whisper.apiKey, storage),
     },
+    ...(config.obs
+      ? {
+          obs: {
+            ...config.obs,
+            password: decryptSecret(config.obs.password, storage) ?? '',
+          },
+        }
+      : {}),
   };
 }

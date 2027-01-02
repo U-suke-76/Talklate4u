@@ -103,6 +103,10 @@ export class OverlayServer {
     this.broadcast('style_update', styles);
   }
 
+  clear() {
+    this.broadcast('translation_clear', {});
+  }
+
   stop() {
     if (this.io) {
       this.io.close();

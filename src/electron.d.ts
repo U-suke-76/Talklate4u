@@ -1,4 +1,4 @@
-import { AppConfig, WhisperModel } from './types/config';
+import { AppConfig, ObsInputState, ObsSyncState, WhisperModel } from './types/config';
 
 export interface WhisperStatusResult {
   success: boolean;
@@ -24,6 +24,15 @@ export interface ElectronAPI {
   restartWhisper: () => Promise<{ success?: boolean; error?: string }>;
   checkWhisperStatus: () => Promise<WhisperStatusResult>;
   checkOverlayStatus: () => Promise<{ success: boolean; port: number }>;
+  clearOverlay: () => Promise<{ success: boolean }>;
+  getObsStatus: () => Promise<ObsSyncState>;
+  testObsConnection: (
+    url: string,
+    password: string,
+  ) => Promise<{ ok: boolean; inputs?: ObsInputState[]; error?: string }>;
+  refreshObsInputs: () => Promise<ObsInputState[]>;
+  onObsStateChanged: (callback: (state: ObsSyncState) => void) => () => void;
+  onToggleManualMute: (callback: () => void) => () => void;
   transcribeAudio: (buffer: ArrayBuffer, language: string) => Promise<TranscribeResponse>;
   translateText: (
     text: string,

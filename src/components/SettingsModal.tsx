@@ -12,6 +12,7 @@ import { GlossarySettings } from './GlossarySettings';
 import { OverlaySettingsComponents } from './OverlaySettingsComponents';
 import { GeneralSettingsTab } from './settings/GeneralSettingsTab';
 import { LlmSettingsTab } from './settings/LlmSettingsTab';
+import { ObsSettingsTab } from './settings/ObsSettingsTab';
 import { VadSettingsTab } from './settings/VadSettingsTab';
 import { WhisperSettingsTab } from './settings/WhisperSettingsTab';
 
@@ -33,7 +34,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [allMics, setAllMics] = useState<MicrophoneEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    'general' | 'whisper' | 'llm' | 'vad' | 'glossary' | 'overlay'
+    'general' | 'whisper' | 'llm' | 'vad' | 'overlay' | 'glossary' | 'obs'
   >('general');
 
   const loadData = React.useCallback(async () => {
@@ -68,6 +69,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ...DEFAULT_CONFIG.overlay.styles,
             ...(rawConfig.overlay?.styles || {}),
           },
+        },
+        obs: {
+          ...DEFAULT_CONFIG.obs,
+          ...(rawConfig.obs || {}),
+        },
+        shortcuts: {
+          ...DEFAULT_CONFIG.shortcuts,
+          ...(rawConfig.shortcuts || {}),
         },
         glossary: rawConfig.glossary || [],
         glossaryPacks: rawConfig.glossaryPacks || [],
@@ -254,6 +263,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             Glossary
           </a>
+          <a
+            role="tab"
+            className={`tab ${activeTab === 'obs' ? 'tab-active' : ''}`}
+            onClick={() => setActiveTab('obs')}
+          >
+            OBS / Shortcuts
+          </a>
         </div>
 
         {activeTab === 'general' && (
@@ -270,7 +286,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onFetchGroqModels={handleFetchGroqModels}
           />
         )}
-        {activeTab === 'vad' && <VadSettingsTab config={config} onChange={setConfig} />}
+        {activeTab === 'vad' && (
+          <VadSettingsTab config={config} allMics={allMics} onChange={setConfig} />
+        )}
         {activeTab === 'overlay' && (
           <OverlaySettingsComponents
             styles={config.overlay.styles || (DEFAULT_CONFIG.overlay.styles as OverlayStyles)}
@@ -290,6 +308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onPacksChange={(packs) => setConfig({ ...config, glossaryPacks: packs })}
           />
         )}
+        {activeTab === 'obs' && <ObsSettingsTab config={config} onChange={setConfig} />}
 
         <div className="modal-action">
           <button className="btn btn-ghost" onClick={onClose} disabled={isLoading}>

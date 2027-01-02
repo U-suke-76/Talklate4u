@@ -7,6 +7,7 @@ import { LogViewer } from './components/LogViewer';
 import { AppHeader } from './components/AppHeader';
 import { useMicrophone } from './hooks/useMicrophone';
 import { usePlamoLocal } from './hooks/usePlamoLocal';
+import type { ObsSyncState } from './types/config';
 import { cn } from './utils/cn';
 
 const App: React.FC = () => {
@@ -16,12 +17,23 @@ const App: React.FC = () => {
   const [fallbackToSenseVoice, setFallbackToSenseVoice] = useState(false);
   const [llmProvider, setLlmProvider] = useState<string>('');
   const [fallbackToPlamoLocal, setFallbackToPlamoLocal] = useState(false);
+  const [volumeThreshold, setVolumeThreshold] = useState(0);
+  const [manualMuted, setManualMuted] = useState(false);
+  const [obsState, setObsState] = useState<ObsSyncState>({
+    enabled: false,
+    connected: false,
+    muted: false,
+    inputs: [],
+  });
   const logsContainerRef = useRef<HTMLDivElement>(null);
   const volumeRef = useRef<HTMLDivElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
 
   const { isListening, volume, startVAD, stopVAD } = useVAD();
   const isListeningRef = useRef(isListening);
+  const effectiveMuted =
+    manualMuted || Boolean(obsState.enabled && obsState.connected && obsState.muted);
+  const effectiveMutedRef = useRef(effectiveMuted);
 
   // --- Hooks ---
 
@@ -65,12 +77,32 @@ const App: React.FC = () => {
       setShowSettings(true);
     });
 
+    const unsubObsState = window.electronAPI.onObsStateChanged((next) => {
+      setObsState(next);
+    });
+
+    const unsubToggleMute = window.electronAPI.onToggleManualMute(() => {
+      setManualMuted((prev) => {
+        const next = !prev;
+        addSystemLog(`[Shortcut] Manual mute ${next ? 'ON' : 'OFF'}.`);
+        return next;
+      });
+    });
+
+    window.electronAPI
+      .getObsStatus()
+      .then((status) => setObsState(status))
+      .catch(() => {
+        /* ignore */
+      });
+
     // Preload PLaMo Local model on startup if configured
     window.electronAPI
       .loadConfig()
       .then((cfg) => {
         setAsrProvider(cfg?.whisper?.provider || 'local');
         setFallbackToSenseVoice(Boolean(cfg?.whisper?.fallbackToSenseVoice));
+        setVolumeThreshold(cfg?.vad?.volumeThreshold || 0);
         const provider = cfg?.llm?.provider || '';
         const fallback = Boolean(cfg?.llm?.fallbackToPlamoLocal);
         setLlmProvider(provider);
@@ -84,8 +116,14 @@ const App: React.FC = () => {
     return () => {
       unsubSystemLog?.();
       unsubOpenSettings?.();
+      unsubObsState?.();
+      unsubToggleMute?.();
     };
   }, [addSystemLog, preloadPlamoIfNeeded]);
+
+  useEffect(() => {
+    effectiveMutedRef.current = effectiveMuted;
+  }, [effectiveMuted]);
   useEffect(() => {
     if (volumeRef.current) {
       volumeRef.current.style.width = `${Math.min(100, volume * 500)}%`;
@@ -121,7 +159,9 @@ const App: React.FC = () => {
         negativeSpeechThreshold: currentConfig?.vad?.negativeSpeechThreshold || 0.35,
         minSpeechMs: currentConfig?.vad?.minSpeechMs || 250,
         volumeThreshold: currentConfig?.vad?.volumeThreshold || 0,
+        isMutedRef: effectiveMutedRef,
       };
+      setVolumeThreshold(vadOptions.volumeThreshold);
 
       await startVAD(micId, vadOptions, handleSpeechEnd);
       setStatusText(`Listening (${targetMic ? 'Custom' : 'Default'})...`);
@@ -149,6 +189,7 @@ const App: React.FC = () => {
       const cfg = await window.electronAPI.loadConfig();
       setAsrProvider(cfg?.whisper?.provider || 'local');
       setFallbackToSenseVoice(Boolean(cfg?.whisper?.fallbackToSenseVoice));
+      setVolumeThreshold(cfg?.vad?.volumeThreshold || 0);
       const provider = cfg?.llm?.provider || '';
       const fallback = Boolean(cfg?.llm?.fallbackToPlamoLocal);
       setLlmProvider(provider);
@@ -179,6 +220,8 @@ const App: React.FC = () => {
         llmProvider={llmProvider}
         fallbackToPlamoLocal={fallbackToPlamoLocal}
         plamoStatus={plamoStatus}
+        obsState={obsState}
+        manualMuted={manualMuted}
         statusText={statusText}
         onOpenSettings={() => setShowSettings(true)}
       />
@@ -196,17 +239,51 @@ const App: React.FC = () => {
             </span>
             <span>{Math.round(volume * 500)}%</span>
           </div>
-          <div className="w-full h-2 bg-gray-700 rounded overflow-hidden">
-            <div ref={volumeRef} className="h-full bg-green-500 transition-all duration-75"></div>
+          <div className="relative w-full h-2.5 bg-gray-700 rounded overflow-hidden">
+            <div
+              ref={volumeRef}
+              className={cn(
+                'h-full transition-all duration-75',
+                effectiveMuted
+                  ? 'bg-gray-500'
+                  : Math.min(100, volume * 500) >= volumeThreshold
+                    ? 'bg-green-500'
+                    : 'bg-yellow-500',
+              )}
+            ></div>
+            {volumeThreshold > 0 && (
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-red-400"
+                style={{ left: `${Math.min(100, volumeThreshold)}%` }}
+                title={`VAD Volume Threshold: ${volumeThreshold}%`}
+              />
+            )}
           </div>
 
-          <div className="flex gap-4 items-center">
+          <div className="flex gap-3 items-center">
             <button
               className={cn('btn flex-1', isListening ? 'btn-error' : 'btn-primary')}
               onClick={toggleRecording}
               disabled={!serverStatus}
             >
               {isListening ? 'Stop Recording' : 'Start Recording'}
+            </button>
+            <button
+              type="button"
+              className={cn('btn', manualMuted ? 'btn-warning' : 'btn-outline')}
+              onClick={() => setManualMuted((prev) => !prev)}
+            >
+              {manualMuted ? '🔇 Unmute' : '🔊 Mute'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                void window.electronAPI.clearOverlay();
+                addSystemLog('[Overlay] Subtitles cleared.');
+              }}
+            >
+              Clear Subtitles
             </button>
           </div>
 

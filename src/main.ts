@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as dotenv from 'dotenv';
@@ -10,6 +10,8 @@ import { AsrService } from './server/AsrService';
 import { OverlayServer } from './server/OverlayServer';
 import { TranslationService } from './services/TranslationService';
 import { MenuManager } from './managers/MenuManager';
+import { ObsWebSocketClient } from './services/ObsWebSocketClient';
+import { ShortcutManager } from './managers/ShortcutManager';
 
 dotenv.config();
 
@@ -55,6 +57,45 @@ const translationService = new TranslationService(overlayServer, (msg) => {
     mainWindow.webContents.send('system-log', msg);
   }
 });
+
+const sendSystemLog = (msg: string) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('system-log', msg);
+  }
+};
+
+const obsClient = new ObsWebSocketClient({
+  onStateChange: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('obs-state-changed', state);
+    }
+  },
+  onLog: (msg) => {
+    console.log(msg);
+    sendSystemLog(msg);
+  },
+});
+
+const shortcutManager = new ShortcutManager(globalShortcut);
+
+const applyShortcuts = (shortcutsConfig?: { toggleMute?: string; clearOverlay?: string }) => {
+  const result = shortcutManager.apply(shortcutsConfig, {
+    onToggleMute: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('toggle-manual-mute');
+      }
+    },
+    onClearOverlay: () => {
+      overlayServer.clear();
+      sendSystemLog('[Shortcut] Overlay subtitles cleared.');
+    },
+  });
+  for (const failure of result.failed) {
+    const warnMsg = `[Shortcut] Failed to register ${failure.action} (${failure.accelerator}): ${failure.reason}`;
+    console.warn(warnMsg);
+    sendSystemLog(warnMsg);
+  }
+};
 
 const pendingPlamoRequests = new Map<
   string,
@@ -176,10 +217,11 @@ app.on('ready', () => {
   const currentConfig = configManager.getConfig();
   const initialStyles = currentConfig.overlay?.styles || {};
   overlayServer.start(overlayPath, initialStyles, (err) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('system-log', `[Overlay] Server error: ${err.message}`);
-    }
+    sendSystemLog(`[Overlay] Server error: ${err.message}`);
   });
+
+  obsClient.configure(currentConfig.obs);
+  applyShortcuts(currentConfig.shortcuts);
 
   if (mainWindow) {
     new MenuManager(mainWindow).buildMenu();
@@ -191,6 +233,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  obsClient.stop();
+  shortcutManager.dispose();
   asrService.stop();
   overlayServer.stop();
 });
@@ -220,6 +264,9 @@ ipcMain.handle('save-config', async (_e, newConfig) => {
       await overlayServer.restart(newConfig.overlay.port);
     }
 
+    obsClient.configure(newConfig.obs);
+    applyShortcuts(newConfig.shortcuts);
+
     console.log('[App] Config saved & services updated');
     return { success: true };
   } catch (err) {
@@ -243,6 +290,22 @@ ipcMain.handle('check-overlay-status', () => {
     success: overlayServer.isRunning(),
     port: overlayServer.getPort(),
   };
+});
+
+ipcMain.handle('clear-overlay', () => {
+  overlayServer.clear();
+  return { success: true };
+});
+
+// OBS WebSocket
+ipcMain.handle('get-obs-status', () => obsClient.getState());
+
+ipcMain.handle('test-obs-connection', async (_e, url: string, password: string) => {
+  return await obsClient.testConnection(url, password);
+});
+
+ipcMain.handle('refresh-obs-inputs', async () => {
+  return await obsClient.refreshInputs();
 });
 
 // Restart Whisper / ASR

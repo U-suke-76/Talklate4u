@@ -35,6 +35,12 @@ socket.on('translation_remove', (data) => {
   }
 });
 
+socket.on('translation_clear', () => {
+  if (container) {
+    container.innerHTML = '';
+  }
+});
+
 function applyStyles(styles) {
   if (!styles) return;
   const root = document.documentElement;

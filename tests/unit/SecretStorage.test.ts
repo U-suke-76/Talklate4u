@@ -81,14 +81,17 @@ describe('SecretStorage', () => {
       ...DEFAULT_CONFIG,
       llm: { ...DEFAULT_CONFIG.llm, apiKey: 'gsk_llm_key' },
       whisper: { ...DEFAULT_CONFIG.whisper, apiKey: 'gsk_whisper_key' },
+      obs: { ...DEFAULT_CONFIG.obs, password: 'obs_ws_password' },
     };
 
     const encrypted = encryptConfigSecrets(cfg, storage);
     expect(encrypted.llm.apiKey.startsWith(ENCRYPTED_SECRET_PREFIX)).toBe(true);
     expect(encrypted.whisper.apiKey?.startsWith(ENCRYPTED_SECRET_PREFIX)).toBe(true);
+    expect(encrypted.obs?.password.startsWith(ENCRYPTED_SECRET_PREFIX)).toBe(true);
 
     const decrypted = decryptConfigSecrets(encrypted, storage);
     expect(decrypted.llm.apiKey).toBe('gsk_llm_key');
     expect(decrypted.whisper.apiKey).toBe('gsk_whisper_key');
+    expect(decrypted.obs?.password).toBe('obs_ws_password');
   });
 });

@@ -16,6 +16,7 @@ export function useVAD() {
         negativeSpeechThreshold: number;
         minSpeechMs: number;
         volumeThreshold?: number;
+        isMutedRef?: { current: boolean };
       } & Record<string, unknown>,
       onSpeechEnd: (audio: Float32Array) => void,
     ) => {
@@ -60,6 +61,11 @@ export function useVAD() {
           },
           onSpeechEnd: (audio: Float32Array) => {
             setIsProcessing(false);
+
+            if (options.isMutedRef?.current) {
+              log('[VAD] Audio ignored: muted (OBS sync or manual mute)');
+              return;
+            }
 
             // Calculate average RMS of the audio
             if (volumeThreshold > 0 && audio.length > 0) {

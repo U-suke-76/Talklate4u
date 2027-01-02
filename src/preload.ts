@@ -7,6 +7,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
   restartWhisper: () => ipcRenderer.invoke('restart-whisper'),
   checkWhisperStatus: () => ipcRenderer.invoke('check-whisper-status'),
   checkOverlayStatus: () => ipcRenderer.invoke('check-overlay-status'),
+  clearOverlay: () => ipcRenderer.invoke('clear-overlay'),
+  getObsStatus: () => ipcRenderer.invoke('get-obs-status'),
+  testObsConnection: (url: string, password: string) =>
+    ipcRenderer.invoke('test-obs-connection', url, password),
+  refreshObsInputs: () => ipcRenderer.invoke('refresh-obs-inputs'),
+  onObsStateChanged: (callback: (state: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: unknown) => callback(state);
+    ipcRenderer.on('obs-state-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('obs-state-changed', listener);
+    };
+  },
+  onToggleManualMute: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('toggle-manual-mute', listener);
+    return () => {
+      ipcRenderer.removeListener('toggle-manual-mute', listener);
+    };
+  },
   getWhisperModels: () => ipcRenderer.invoke('get-whisper-models'),
 
   // Translation

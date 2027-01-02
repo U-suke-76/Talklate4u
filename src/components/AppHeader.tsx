@@ -1,5 +1,6 @@
 import React from 'react';
 import type { PlamoLocalStatus } from '../hooks/usePlamoLocal';
+import type { ObsSyncState } from '../types/config';
 import { cn } from '../utils/cn';
 
 interface AppHeaderProps {
@@ -11,6 +12,8 @@ interface AppHeaderProps {
   llmProvider: string;
   fallbackToPlamoLocal: boolean;
   plamoStatus: PlamoLocalStatus;
+  obsState?: ObsSyncState;
+  manualMuted?: boolean;
   statusText: string;
   onOpenSettings: () => void;
 }
@@ -36,6 +39,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   llmProvider,
   fallbackToPlamoLocal,
   plamoStatus,
+  obsState,
+  manualMuted,
   statusText,
   onOpenSettings,
 }) => {
@@ -87,6 +92,26 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 : 'PLaMo Loading...'}
           </span>
         )}
+        {obsState?.enabled && (
+          <span
+            className={cn(
+              'badge badge-outline',
+              !obsState.connected
+                ? 'badge-error'
+                : obsState.muted
+                  ? 'badge-warning'
+                  : 'badge-success',
+            )}
+            title={obsState.error || 'OBS WebSocket v5 Mute Sync'}
+          >
+            {!obsState.connected
+              ? 'OBS Offline'
+              : obsState.muted
+                ? 'OBS Sync: MUTED'
+                : 'OBS Sync: LIVE'}
+          </span>
+        )}
+        {manualMuted && <span className="badge badge-warning badge-outline">Manual Muted</span>}
       </div>
       <button className="btn btn-sm btn-ghost" onClick={onOpenSettings}>
         ⚙️ Settings

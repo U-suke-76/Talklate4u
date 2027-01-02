@@ -93,4 +93,11 @@ describe('OverlayServer', () => {
       await new Promise<void>((resolve) => blocker.close(() => resolve()));
     }
   });
+
+  it('broadcasts translation_clear when clear() is called', () => {
+    overlay = new OverlayServer(0);
+    const spy = vi.spyOn(overlay, 'broadcast');
+    overlay.clear();
+    expect(spy).toHaveBeenCalledWith('translation_clear', {});
+  });
 });

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- feat: Added OBS WebSocket v5 multi-mic mute sync (`src/services/ObsWebSocketClient.ts`, `src/components/settings/ObsSettingsTab.tsx`, `src/hooks/useVAD.ts`, `src/App.tsx`, `src/components/AppHeader.tsx`) with encrypted `obs.password` storage (`src/utils/SecretStorage.ts`), live 🔊/🔇 input indicators, and configurable `all-muted` / `any-muted` rules.
+- feat: Added global shortcuts (`src/managers/ShortcutManager.ts`) for hands-free manual mute toggling and instant OBS overlay clearing (`OverlayServer.clear()`, `translation_clear` in `src/overlay/client.js`).
+- feat: Added real-time microphone VU meter testing with VAD volume threshold marker lines (`src/hooks/useMicTest.ts`, `src/components/settings/GeneralSettingsTab.tsx`, `src/components/settings/VadSettingsTab.tsx`, `src/App.tsx`).
 - feat: Updated `TsvGlossaryPack` (`src/services/glossary/TsvGlossaryPack.ts`) to support `dir`/`direction` directional restrictions, normalized extended `pos` categories (`interjection`, `verb`, `adjective`, `adverb`), katakana/hiragana word-boundary guards (excluding middle dot `・`), short non-noun Hangul trailing boundaries, and `zh`-only Japanese kanji fallback.
 - feat: Added precision invisible Unicode sanitization (`src/utils/unicodeSanitize.ts`), emoji-aware dynamic token budgeting (`src/utils/tokenBudget.ts`), degenerate repetition detection (`src/utils/degenerateDetector.ts`), and download stall watchdog (`src/utils/downloadStall.ts`).
 - feat: Hardened `WllamaEngine` and `PlamoLocalService` (`src/services/wllama/WllamaEngine.ts`) with pinned Hugging Face commit URLs, download stall timeout detection, greedy default decoding (`temperature: 0`), `maxTokens`/`inputText` forwarding, and automatic WebGPU -> CPU fallback after repeated degenerate outputs.

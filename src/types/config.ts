@@ -113,6 +113,50 @@ export const GlossaryPackSchema = z.object({
 
 export type GlossaryPack = z.infer<typeof GlossaryPackSchema>;
 
+export const DEFAULT_OBS_CONFIG = {
+  enabled: false,
+  url: 'ws://127.0.0.1:4455',
+  password: '',
+  watchedInputs: [] as string[],
+  muteRule: 'all-muted' as 'all-muted' | 'any-muted',
+};
+
+export const ObsConfigSchema = z.object({
+  enabled: z.boolean().default(DEFAULT_OBS_CONFIG.enabled),
+  url: z.string().default(DEFAULT_OBS_CONFIG.url),
+  password: z.string().default(DEFAULT_OBS_CONFIG.password),
+  watchedInputs: z.array(z.string()).default(DEFAULT_OBS_CONFIG.watchedInputs),
+  muteRule: z.enum(['all-muted', 'any-muted']).default(DEFAULT_OBS_CONFIG.muteRule),
+});
+
+export type ObsConfig = z.infer<typeof ObsConfigSchema>;
+
+export const DEFAULT_SHORTCUTS_CONFIG = {
+  toggleMute: '',
+  clearOverlay: '',
+};
+
+export const ShortcutsConfigSchema = z.object({
+  toggleMute: z.string().default(DEFAULT_SHORTCUTS_CONFIG.toggleMute),
+  clearOverlay: z.string().default(DEFAULT_SHORTCUTS_CONFIG.clearOverlay),
+});
+
+export type ShortcutsConfig = z.infer<typeof ShortcutsConfigSchema>;
+
+export interface ObsInputState {
+  name: string;
+  kind: string;
+  muted: boolean;
+}
+
+export interface ObsSyncState {
+  enabled: boolean;
+  connected: boolean;
+  muted: boolean;
+  inputs: ObsInputState[];
+  error?: string;
+}
+
 export const AppConfigSchema = z.object({
   whisper: z.object({
     model: z.string(),
@@ -153,6 +197,8 @@ export const AppConfigSchema = z.object({
   app: z.object({
     defaultMicName: z.string(),
   }),
+  obs: ObsConfigSchema.optional().default(DEFAULT_OBS_CONFIG),
+  shortcuts: ShortcutsConfigSchema.optional().default(DEFAULT_SHORTCUTS_CONFIG),
   glossary: z.array(GlossaryEntrySchema).optional(),
   glossaryPacks: z.array(GlossaryPackSchema).optional(),
 });
@@ -204,6 +250,8 @@ export const DEFAULT_CONFIG: AppConfig = {
       customCSS: DEFAULT_CUSTOM_CSS,
     },
   },
+  obs: { ...DEFAULT_OBS_CONFIG },
+  shortcuts: { ...DEFAULT_SHORTCUTS_CONFIG },
   glossary: [],
   glossaryPacks: [],
 };
